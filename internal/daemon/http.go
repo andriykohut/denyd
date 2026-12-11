@@ -35,11 +35,17 @@ func (d *Daemon) checkRequest(r *http.Request, now time.Time) Verdict {
 }
 
 // visitorIP returns the address in X-Denyd-IP if the request came from
-// loopback or a Unix socket, whose peers have no host:port address.
+// loopback or a Unix socket, whose peers have no host:port address. A request
+// with several X-Denyd-IP values has none: a proxy that appends to the header
+// instead of replacing it would otherwise pass on one the visitor chose.
 func visitorIP(r *http.Request) (netip.Addr, bool) {
 	if peer, err := netip.ParseAddrPort(r.RemoteAddr); err == nil && !peer.Addr().Unmap().IsLoopback() {
 		return netip.Addr{}, false
 	}
-	ip, err := netip.ParseAddr(r.Header.Get("X-Denyd-IP"))
+	values := r.Header.Values("X-Denyd-IP")
+	if len(values) != 1 {
+		return netip.Addr{}, false
+	}
+	ip, err := netip.ParseAddr(values[0])
 	return ip, err == nil
 }

@@ -1,15 +1,18 @@
 package daemon_test
 
 import (
+	"bytes"
 	"compress/gzip"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,14 +36,14 @@ var (
 func refreshed(t *testing.T, dryRun bool) (*daemon.Daemon, *[]string) {
 	t.Helper()
 	var scripts []string
-	d := newDaemon(t, dryRun, func(script string) error { scripts = append(scripts, script); return nil })
+	d := newDaemon(t, dryRun, func(script string) error { scripts = append(scripts, script); return nil }, nil)
 	if err := d.Refresh(t.Context(), now); err != nil {
 		t.Fatal(err)
 	}
 	return d, &scripts
 }
 
-func newDaemon(t *testing.T, dryRun bool, runNft func(script string) error) *daemon.Daemon {
+func newDaemon(t *testing.T, dryRun bool, runNft func(script string) error, logger *slog.Logger) *daemon.Daemon {
 	t.Helper()
 	stateDir := t.TempDir()
 	writeCountryFile(t, stateDir)
@@ -65,7 +68,7 @@ every = "1h"
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := daemon.New(daemon.Options{Config: cfg, StateDir: stateDir, Nft: runNft})
+	d, err := daemon.New(daemon.Options{Config: cfg, StateDir: stateDir, Nft: runNft, Logger: logger})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,27 +126,34 @@ func TestDecide(t *testing.T) {
 
 func TestFailedNftPushIsRetried(t *testing.T) {
 	var scripts []string
-	nftDown := true
+	var logs bytes.Buffer
+	blockSetDown := true
 	d := newDaemon(t, false, func(script string) error {
 		scripts = append(scripts, script)
-		if nftDown {
+		if blockSetDown && strings.Contains(script, "block4") {
 			return errors.New("nft is down")
 		}
 		return nil
-	})
-	if err := d.Refresh(t.Context(), now); err == nil {
-		t.Fatal("first Refresh succeeded although nft failed")
+	}, slog.New(slog.NewTextHandler(&logs, nil)))
+
+	err := d.Refresh(t.Context(), now)
+	if err == nil || !strings.Contains(err.Error(), "nft block set") {
+		t.Fatalf("first Refresh = %v, want the block set push error", err)
+	}
+	if strings.Contains(logs.String(), "Resolved") {
+		t.Errorf("the allow push resolved the block problem: %s", logs.String())
 	}
 
-	nftDown = false
+	blockSetDown = false
 	scripts = nil
 	if err := d.Refresh(t.Context(), now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{blockScript, allowScript} {
-		if !slices.Contains(scripts, want) {
-			t.Errorf("second Refresh ran %q, which lacks %q", scripts, want)
-		}
+	if !slices.Contains(scripts, blockScript) {
+		t.Errorf("second Refresh ran %q, which lacks %q", scripts, blockScript)
+	}
+	if !strings.Contains(logs.String(), "Resolved: nft block set") {
+		t.Errorf("the block problem was not resolved: %s", logs.String())
 	}
 }
 
@@ -153,21 +163,22 @@ func TestCheckEndpoint(t *testing.T) {
 	tests := []struct {
 		name       string
 		remoteAddr string
-		ip         string
+		ips        []string
 		status     int
 		body       string
 	}{
-		{"blocked visitor via local proxy", "127.0.0.1:5555", "203.0.113.9", 403, "Access denied"},
-		{"allowed visitor via local proxy", "127.0.0.1:5555", "198.51.100.11", 200, ""},
-		{"header from a non-local peer is ignored", "192.0.2.50:5555", "203.0.113.9", 200, ""},
-		{"no header", "127.0.0.1:5555", "", 200, ""},
+		{"blocked visitor via local proxy", "127.0.0.1:5555", []string{"203.0.113.9"}, 403, "Access denied"},
+		{"allowed visitor via local proxy", "127.0.0.1:5555", []string{"198.51.100.11"}, 200, ""},
+		{"header from a non-local peer is ignored", "192.0.2.50:5555", []string{"203.0.113.9"}, 200, ""},
+		{"no header", "127.0.0.1:5555", nil, 200, ""},
+		{"two headers are ignored", "127.0.0.1:5555", []string{"203.0.113.9", "198.51.100.11"}, 200, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequest("GET", "/check", nil)
 			req.RemoteAddr = tt.remoteAddr
-			if tt.ip != "" {
-				req.Header.Set("X-Denyd-IP", tt.ip)
+			for _, ip := range tt.ips {
+				req.Header.Add("X-Denyd-IP", ip)
 			}
 			rec := httptest.NewRecorder()
 			d.Handler().ServeHTTP(rec, req)

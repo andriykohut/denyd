@@ -74,7 +74,7 @@ type snapshot struct {
 	allow      *netlist.Table
 }
 
-func lookup(t *netlist.Table, ip netip.Addr) (string, bool) {
+func tableLookup(t *netlist.Table, ip netip.Addr) (string, bool) {
 	if t == nil {
 		return "", false
 	}
@@ -118,14 +118,30 @@ func (d *Daemon) refreshCountries(ctx context.Context, now time.Time) (bool, err
 	older := d.olderCountryFiles(current)
 	// An interval of 0 downloads only when this month's file is missing.
 	ranges, err := netlist.Refresh(ctx, d.client, netlist.DBIPURL(now), current, 0, netlist.ParseDBIP)
-	if len(ranges) > 0 {
-		for _, file := range older {
-			os.Remove(file)
+	if err == nil && len(ranges) == 0 {
+		err = errors.New("no ranges in " + filepath.Base(current))
+	}
+	if err == nil {
+		return true, errors.Join(d.record(&d.dbip, ranges, nil, now), removeFiles(older))
+	}
+	err = fmt.Errorf("db-ip: %w", err)
+	if len(older) > 0 {
+		newest := older[len(older)-1]
+		var fallbackErr error
+		ranges, fallbackErr = netlist.Refresh(ctx, d.client, "", newest, 0, netlist.ParseDBIP)
+		if fallbackErr != nil {
+			err = errors.Join(err, fmt.Errorf("db-ip %s: %w", filepath.Base(newest), fallbackErr))
 		}
-	} else if len(older) > 0 {
-		ranges, _ = netlist.Refresh(ctx, d.client, "", older[len(older)-1], 0, netlist.ParseDBIP)
 	}
 	return true, d.record(&d.dbip, ranges, err, now)
+}
+
+func removeFiles(files []string) error {
+	var errs []error
+	for _, file := range files {
+		errs = append(errs, os.Remove(file))
+	}
+	return errors.Join(errs...)
 }
 
 // olderCountryFiles returns the country files of earlier months, oldest first.
@@ -146,6 +162,9 @@ func (d *Daemon) refreshLists(ctx context.Context, now time.Time, lists []*sourc
 		sum := sha256.Sum256([]byte(s.name))
 		path := filepath.Join(d.stateDir, "lists", fmt.Sprintf("%x.txt", sum[:8]))
 		ranges, err := netlist.Refresh(ctx, d.client, s.name, path, s.every, parseList)
+		if err != nil {
+			err = fmt.Errorf("list %s: %w", s.name, err)
+		}
 		errs = append(errs, d.record(s, ranges, err, now))
 	}
 	return tried, errors.Join(errs...)
@@ -157,11 +176,14 @@ func parseList(r io.Reader) ([]netlist.Range, error) { return netlist.ParseList(
 // opens the problem "download:<name>" and the next success closes it.
 func (d *Daemon) record(s *source, ranges []netlist.Range, err error, now time.Time) error {
 	s.attempted = now
-	s.ranges = ranges
+	// A failure that loaded nothing keeps the previous ranges.
+	if err == nil || len(ranges) > 0 {
+		s.ranges = ranges
+	}
 	key := "download:" + s.name
 	if err == nil {
 		s.failures = 0
-		d.closeProblem(key, now)
+		d.closeProblem(&d.problems, key, now)
 		return nil
 	}
 	s.failures++
@@ -206,9 +228,13 @@ func (d *Daemon) rebuildBlock(next *snapshot, now time.Time) error {
 	countries := netlist.StripReserved(d.blockedCountryRanges())
 	next.countries = netlist.NewTable(d.dbip.ranges)
 	next.blocklist = netlist.NewTable(blocklists)
-	err := d.runNft(nft.ReplaceSet("block", append(countries, blocklists...)), now)
+	err := d.replaceSet("block", append(countries, blocklists...), now)
 	d.blockPushFailed = err != nil
 	return err
+}
+
+func (d *Daemon) replaceSet(name string, rs []netlist.Range, now time.Time) error {
+	return d.runNft(name, nft.ReplaceSet(name, rs), now)
 }
 
 func (d *Daemon) blockedCountryRanges() []netlist.Range {
@@ -230,7 +256,7 @@ func (d *Daemon) rebuildAllow(next *snapshot, now time.Time) error {
 	neverBlock := netlist.Merge(rangesOf(d.neverBlock))
 	next.allow = netlist.NewTable(netlist.Merge(allowed))
 	next.neverBlock = netlist.NewTable(neverBlock)
-	err := d.runNft(nft.ReplaceSet("allow", append(allowed, neverBlock...)), now)
+	err := d.replaceSet("allow", append(allowed, neverBlock...), now)
 	d.allowPushFailed = err != nil
 	return err
 }
@@ -248,10 +274,10 @@ func (d *Daemon) Decide(ip netip.Addr, now time.Time) Verdict {
 
 func (d *Daemon) verdict(ip netip.Addr, now time.Time) Verdict {
 	s := d.snap.Load()
-	if _, ok := lookup(s.allow, ip); ok {
+	if _, ok := tableLookup(s.allow, ip); ok {
 		return allow("allowlist")
 	}
-	if _, ok := lookup(s.neverBlock, ip); ok {
+	if _, ok := tableLookup(s.neverBlock, ip); ok {
 		text := fmt.Sprintf("/check saw CDN address %s: the proxy is not passing the visitor's real IP (check its trusted proxies)", ip)
 		d.openProblem(&d.requestProblems, "cdn-visitor", text, now)
 		return allow("never-block")
@@ -262,10 +288,10 @@ func (d *Daemon) verdict(ip netip.Addr, now time.Time) Verdict {
 	if d.engine.Banned(ip, now) {
 		return deny("banned")
 	}
-	if country, ok := lookup(s.countries, ip); ok && slices.Contains(d.cfg.Countries.Block, country) {
+	if country, ok := tableLookup(s.countries, ip); ok && slices.Contains(d.cfg.Countries.Block, country) {
 		return deny("country:" + country)
 	}
-	if _, ok := lookup(s.blocklist, ip); ok {
+	if _, ok := tableLookup(s.blocklist, ip); ok {
 		return deny("blocklist")
 	}
 	return allow("ok")

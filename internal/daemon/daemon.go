@@ -123,8 +123,8 @@ func (d *Daemon) openProblem(p *notify.Problems, key, text string, now time.Time
 	}
 }
 
-func (d *Daemon) closeProblem(key string, now time.Time) {
-	if e, ok := d.problems.Close(key); ok {
+func (d *Daemon) closeProblem(p *notify.Problems, key string, now time.Time) {
+	if e, ok := p.Close(key); ok {
 		d.report(e, now)
 	}
 }
@@ -153,16 +153,19 @@ func (d *Daemon) post(body string) {
 	}
 }
 
-// runNft applies script, except in dry-run. A failure opens the problem "nft",
-// which the next success closes.
-func (d *Daemon) runNft(script string, now time.Time) error {
+// runNft applies script, which updates the nft set called name, except in
+// dry-run. A failure opens the problem "nft:<name>", which the next success for
+// the same name closes.
+func (d *Daemon) runNft(name, script string, now time.Time) error {
 	if d.cfg.DryRun {
 		return nil
 	}
+	key := "nft:" + name
 	if err := d.nft(script); err != nil {
-		d.openProblem(&d.problems, "nft", err.Error(), now)
+		err = fmt.Errorf("nft %s set: %w", name, err)
+		d.openProblem(&d.problems, key, err.Error(), now)
 		return err
 	}
-	d.closeProblem("nft", now)
+	d.closeProblem(&d.problems, key, now)
 	return nil
 }
