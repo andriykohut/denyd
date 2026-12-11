@@ -1,0 +1,189 @@
+package notify
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	groupInterval = time.Minute
+	maxListed     = 10
+)
+
+var jsonStart = regexp.MustCompile(`^(\[|\{\s*["}])`)
+
+// Event is one thing to tell the user. Text fills {message} in the template;
+// IP, Country, Rule, Duration and Step fill the placeholders of the same name.
+type Event struct {
+	Text, IP, Country, Rule, Duration string
+	Step                              int
+}
+
+// Notifier renders events into message bodies and spaces them out: at most one
+// body per minute, with events that arrive in between grouped into the next one.
+// It is safe for concurrent use.
+type Notifier struct {
+	mu       sync.Mutex
+	template string
+	jsonBody bool
+	queue    []Event
+	lastSent time.Time
+}
+
+// New returns a Notifier that fills body in with {message}, {ip}, {country},
+// {rule}, {duration} and {step}. When body starts like a JSON array or object
+// ("[", or "{" followed by a quote or "}") every value is JSON-string-escaped
+// first. A body such as "{message}" is plain text.
+func New(body string) *Notifier {
+	return &Notifier{
+		template: body,
+		jsonBody: jsonStart.MatchString(strings.TrimSpace(body)),
+	}
+}
+
+// Add returns the body to send for e right away, or queues e for Flush and
+// returns false. It queues while a minute hasn't passed since the last body
+// went out, and whenever other events are already queued.
+func (n *Notifier) Add(e Event, now time.Time) (string, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.queue) > 0 || now.Sub(n.lastSent) < groupInterval {
+		n.queue = append(n.queue, e)
+		return "", false
+	}
+	n.lastSent = now
+	return n.fill(e.Text, e.IP, e.Country, e.Rule, e.Duration, strconv.Itoa(e.Step)), true
+}
+
+// Flush returns one body listing the queued events once a minute has passed
+// since the last body went out. It lists the first ten events and counts the
+// rest. In it {message} is the list and every other placeholder is empty.
+func (n *Notifier) Flush(now time.Time) (string, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.queue) == 0 || now.Sub(n.lastSent) < groupInterval {
+		return "", false
+	}
+	text := fmt.Sprintf("%d events in the last minute:", len(n.queue))
+	for _, e := range n.queue[:min(len(n.queue), maxListed)] {
+		text += "\n" + e.Text
+	}
+	if more := len(n.queue) - maxListed; more > 0 {
+		text += fmt.Sprintf("\n… and %d more", more)
+	}
+	n.queue = nil
+	n.lastSent = now
+	return n.fill(text, "", "", "", "", ""), true
+}
+
+func (n *Notifier) fill(message, ip, country, rule, duration, step string) string {
+	return strings.NewReplacer(
+		"{message}", n.value(message),
+		"{ip}", n.value(ip),
+		"{country}", n.value(country),
+		"{rule}", n.value(rule),
+		"{duration}", n.value(duration),
+		"{step}", n.value(step),
+	).Replace(n.template)
+}
+
+func (n *Notifier) value(s string) string {
+	if !n.jsonBody {
+		return s
+	}
+	quoted, _ := json.Marshal(s)
+	return string(quoted[1 : len(quoted)-1])
+}
+
+// Problems tracks conditions that should be reported once when they start and
+// once when they end. The zero value is ready to use and it is safe for
+// concurrent use.
+type Problems struct {
+	mu   sync.Mutex
+	open map[string]*problem
+}
+
+type problem struct {
+	text     string
+	lastSeen time.Time
+}
+
+// Open records that the problem key is happening and returns a "Problem: <text>"
+// event if it wasn't already open. Opening an open key only refreshes its
+// last-seen time, which Expire reads.
+func (p *Problems) Open(key, text string, now time.Time) (Event, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if open, ok := p.open[key]; ok {
+		open.lastSeen = now
+		return Event{}, false
+	}
+	if p.open == nil {
+		p.open = map[string]*problem{}
+	}
+	p.open[key] = &problem{text: text, lastSeen: now}
+	return Event{Text: "Problem: " + text}, true
+}
+
+// Close returns a "Resolved: <text>" event if key was open.
+func (p *Problems) Close(key string) (Event, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.resolve(key)
+}
+
+// Expire closes every problem not opened again for at least quiet and returns
+// their "Resolved: <text>" events ordered by key.
+func (p *Problems) Expire(now time.Time, quiet time.Duration) []Event {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var resolved []Event
+	for _, key := range slices.Sorted(maps.Keys(p.open)) {
+		if now.Sub(p.open[key].lastSeen) >= quiet {
+			e, _ := p.resolve(key)
+			resolved = append(resolved, e)
+		}
+	}
+	return resolved
+}
+
+func (p *Problems) resolve(key string) (Event, bool) {
+	open, ok := p.open[key]
+	if !ok {
+		return Event{}, false
+	}
+	delete(p.open, key)
+	return Event{Text: "Resolved: " + open.text}, true
+}
+
+// Post sends body to url as an HTTP POST with the given headers and nothing
+// else. Any status outside 2xx is an error.
+func Post(ctx context.Context, c *http.Client, url string, headers map[string]string, body string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("webhook answered %s", resp.Status)
+	}
+	return nil
+}
