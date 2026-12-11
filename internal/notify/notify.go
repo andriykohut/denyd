@@ -3,10 +3,12 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -74,16 +76,16 @@ func (n *Notifier) Flush(now time.Time) (string, bool) {
 	if len(n.queue) == 0 || now.Sub(n.lastSent) < groupInterval {
 		return "", false
 	}
-	text := fmt.Sprintf("%d events in the last minute:", len(n.queue))
+	lines := []string{fmt.Sprintf("%d events in the last minute:", len(n.queue))}
 	for _, e := range n.queue[:min(len(n.queue), maxListed)] {
-		text += "\n" + e.Text
+		lines = append(lines, e.Text)
 	}
 	if more := len(n.queue) - maxListed; more > 0 {
-		text += fmt.Sprintf("\n… and %d more", more)
+		lines = append(lines, fmt.Sprintf("… and %d more", more))
 	}
 	n.queue = nil
 	n.lastSent = now
-	return n.fill(text, "", "", "", "", ""), true
+	return n.fill(strings.Join(lines, "\n"), "", "", "", "", ""), true
 }
 
 func (n *Notifier) fill(message, ip, country, rule, duration, step string) string {
@@ -166,19 +168,20 @@ func (p *Problems) resolve(key string) (Event, bool) {
 	return Event{Text: "Resolved: " + open.text}, true
 }
 
-// Post sends body to url as an HTTP POST with the given headers and nothing
-// else. Any status outside 2xx is an error.
-func Post(ctx context.Context, c *http.Client, url string, headers map[string]string, body string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
+// Post sends body to endpoint as an HTTP POST with the given headers and
+// nothing else. Any status outside 2xx is an error. Errors never contain the
+// endpoint, because webhook URLs usually carry a secret.
+func Post(ctx context.Context, c *http.Client, endpoint string, headers map[string]string, body string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(body))
 	if err != nil {
-		return err
+		return withoutURL(err)
 	}
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return err
+		return withoutURL(err)
 	}
 	defer resp.Body.Close()
 	io.Copy(io.Discard, resp.Body)
@@ -186,4 +189,12 @@ func Post(ctx context.Context, c *http.Client, url string, headers map[string]st
 		return fmt.Errorf("webhook answered %s", resp.Status)
 	}
 	return nil
+}
+
+func withoutURL(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		err = urlErr.Err
+	}
+	return fmt.Errorf("post notification: %w", err)
 }

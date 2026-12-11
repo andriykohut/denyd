@@ -152,3 +152,17 @@ func TestPostSendsBodyAndHeaders(t *testing.T) {
 		t.Errorf("Post with status 500 returned %v, want an error naming 500", err)
 	}
 }
+
+func TestPostErrorOmitsURL(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL + "/services/SECRET"
+	srv.Close()
+
+	err := notify.Post(t.Context(), srv.Client(), url, nil, "x")
+	if err == nil {
+		t.Fatal("Post to a closed server returned no error")
+	}
+	if strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), srv.URL) {
+		t.Errorf("error %q contains the URL", err)
+	}
+}
