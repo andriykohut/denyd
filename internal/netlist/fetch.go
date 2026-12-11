@@ -22,7 +22,7 @@ type Parser func(io.Reader) ([]Range, error)
 
 // DBIPURL returns the download URL of the DB-IP country file for the month of t (UTC).
 func DBIPURL(t time.Time) string {
-	return t.UTC().Format("https://download.db-ip.com/free/dbip-country-lite-2006-01.csv.gz")
+	return fmt.Sprintf("https://download.db-ip.com/free/dbip-country-lite-%s.csv.gz", t.UTC().Format("2006-01"))
 }
 
 // Refresh returns the ranges of the list stored at path after trying to update
