@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -22,9 +23,24 @@ const dbipRows = "203.0.113.0,203.0.113.255,XX\n198.51.100.0,198.51.100.255,US\n
 
 var now = time.Now()
 
+var (
+	blockScript = nft.ReplaceSet("block", []netlist.Range{addrRange("192.0.2.0", "192.0.2.127"), addrRange("203.0.113.0", "203.0.113.255")})
+	allowScript = nft.ReplaceSet("allow", []netlist.Range{addrRange("192.0.2.128", "192.0.2.255"), addrRange("198.51.100.10", "198.51.100.10")})
+)
+
 // refreshed returns a daemon that has done its first Refresh, and the nft
 // scripts it has run.
 func refreshed(t *testing.T, dryRun bool) (*daemon.Daemon, *[]string) {
+	t.Helper()
+	var scripts []string
+	d := newDaemon(t, dryRun, func(script string) error { scripts = append(scripts, script); return nil })
+	if err := d.Refresh(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	return d, &scripts
+}
+
+func newDaemon(t *testing.T, dryRun bool, runNft func(script string) error) *daemon.Daemon {
 	t.Helper()
 	stateDir := t.TempDir()
 	writeCountryFile(t, stateDir)
@@ -49,19 +65,11 @@ every = "1h"
 	if err != nil {
 		t.Fatal(err)
 	}
-	var scripts []string
-	d, err := daemon.New(daemon.Options{
-		Config:   cfg,
-		StateDir: stateDir,
-		Nft:      func(script string) error { scripts = append(scripts, script); return nil },
-	})
+	d, err := daemon.New(daemon.Options{Config: cfg, StateDir: stateDir, Nft: runNft})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Refresh(t.Context(), now); err != nil {
-		t.Fatal(err)
-	}
-	return d, &scripts
+	return d
 }
 
 func writeCountryFile(t *testing.T, stateDir string) {
@@ -106,11 +114,35 @@ func TestDecide(t *testing.T) {
 		}
 	}
 
-	wantBlock := nft.ReplaceSet("block", []netlist.Range{addrRange("192.0.2.0", "192.0.2.127"), addrRange("203.0.113.0", "203.0.113.255")})
-	wantAllow := nft.ReplaceSet("allow", []netlist.Range{addrRange("192.0.2.128", "192.0.2.255"), addrRange("198.51.100.10", "198.51.100.10")})
-	for _, want := range []string{wantBlock, wantAllow} {
+	for _, want := range []string{blockScript, allowScript} {
 		if !slices.Contains(*scripts, want) {
 			t.Errorf("nft scripts %q lack %q", *scripts, want)
+		}
+	}
+}
+
+func TestFailedNftPushIsRetried(t *testing.T) {
+	var scripts []string
+	nftDown := true
+	d := newDaemon(t, false, func(script string) error {
+		scripts = append(scripts, script)
+		if nftDown {
+			return errors.New("nft is down")
+		}
+		return nil
+	})
+	if err := d.Refresh(t.Context(), now); err == nil {
+		t.Fatal("first Refresh succeeded although nft failed")
+	}
+
+	nftDown = false
+	scripts = nil
+	if err := d.Refresh(t.Context(), now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{blockScript, allowScript} {
+		if !slices.Contains(scripts, want) {
+			t.Errorf("second Refresh ran %q, which lacks %q", scripts, want)
 		}
 	}
 }

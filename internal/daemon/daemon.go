@@ -58,6 +58,11 @@ type Daemon struct {
 	blocklists []*source
 	neverBlock []*source
 	hosts      []*source
+
+	// A side whose last nft push failed is rebuilt and pushed again on the
+	// next Refresh, whether or not any of its sources is due.
+	blockPushFailed bool
+	allowPushFailed bool
 }
 
 // New builds a Daemon. Outside dry-run it restores the bans in

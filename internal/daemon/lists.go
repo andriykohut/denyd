@@ -85,8 +85,8 @@ func lookup(t *netlist.Table, ip netip.Addr) (string, bool) {
 // file daily, each list on its own interval and allowlist hostnames every five
 // minutes. It then rebuilds the lookup tables and nftables sets of each side
 // (block: country file and blocklists; allow: addresses, hostnames and
-// never-block lists) that had a source attempted, and of both on the first
-// pass.
+// never-block lists) that had a source attempted or whose last nft push failed,
+// and of both on the first pass.
 //
 // A source that fails keeps its previous ranges, and a failure never stops the
 // rest of the pass. Refresh returns all failures joined, except hostnames that
@@ -100,10 +100,10 @@ func (d *Daemon) Refresh(ctx context.Context, now time.Time) error {
 	errs := []error{countriesErr, blocklistsErr, neverBlockErr}
 
 	next := *d.snap.Load()
-	if countriesTried || blocklistsTried || next.countries == nil {
+	if countriesTried || blocklistsTried || d.blockPushFailed || next.countries == nil {
 		errs = append(errs, d.rebuildBlock(&next, now))
 	}
-	if neverBlockTried || hostsTried || next.allow == nil {
+	if neverBlockTried || hostsTried || d.allowPushFailed || next.allow == nil {
 		errs = append(errs, d.rebuildAllow(&next, now))
 	}
 	d.snap.Store(&next)
@@ -206,7 +206,9 @@ func (d *Daemon) rebuildBlock(next *snapshot, now time.Time) error {
 	countries := netlist.StripReserved(d.blockedCountryRanges())
 	next.countries = netlist.NewTable(d.dbip.ranges)
 	next.blocklist = netlist.NewTable(blocklists)
-	return d.runNft(nft.ReplaceSet("block", append(countries, blocklists...)), now)
+	err := d.runNft(nft.ReplaceSet("block", append(countries, blocklists...)), now)
+	d.blockPushFailed = err != nil
+	return err
 }
 
 func (d *Daemon) blockedCountryRanges() []netlist.Range {
@@ -228,7 +230,9 @@ func (d *Daemon) rebuildAllow(next *snapshot, now time.Time) error {
 	neverBlock := netlist.Merge(rangesOf(d.neverBlock))
 	next.allow = netlist.NewTable(netlist.Merge(allowed))
 	next.neverBlock = netlist.NewTable(neverBlock)
-	return d.runNft(nft.ReplaceSet("allow", append(allowed, neverBlock...)), now)
+	err := d.runNft(nft.ReplaceSet("allow", append(allowed, neverBlock...)), now)
+	d.allowPushFailed = err != nil
+	return err
 }
 
 // Decide says whether ip may connect. In dry-run a deny is reported as an
