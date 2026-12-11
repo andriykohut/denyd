@@ -45,7 +45,7 @@ func IsReserved(ip netip.Addr) bool {
 // partly overlaps reserved space.
 func StripReserved(rs []Range) []Range {
 	for _, p := range reserved {
-		rs = subtract(rs, prefixRange(p, ""))
+		rs = subtract(rs, PrefixRange(p, ""))
 	}
 	return rs
 }
@@ -67,7 +67,8 @@ func subtract(rs []Range, cut Range) []Range {
 	return out
 }
 
-func prefixRange(p netip.Prefix, label string) Range {
+// PrefixRange returns the range covering p, ignoring any host bits set in it.
+func PrefixRange(p netip.Prefix, label string) Range {
 	p = p.Masked()
 	last := p.Addr().AsSlice()
 	for bit := p.Bits(); bit < 8*len(last); bit++ {

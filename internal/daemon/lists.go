@@ -1,0 +1,268 @@
+package daemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/andriykohut/denyd/internal/config"
+	"github.com/andriykohut/denyd/internal/netlist"
+	"github.com/andriykohut/denyd/internal/nft"
+)
+
+const (
+	dbipEvery             = 24 * time.Hour
+	hostsEvery            = 5 * time.Minute
+	lookupTimeout         = 10 * time.Second
+	failuresBeforeProblem = 3
+)
+
+// Verdict is the answer to whether an address may connect. Reason is
+// "allowlist", "never-block", "reserved", "banned", "country:<CC>",
+// "blocklist", "ok", or "no-ip" when a request named no usable address.
+type Verdict struct {
+	Allow  bool
+	Reason string
+}
+
+func allow(reason string) Verdict { return Verdict{Allow: true, Reason: reason} }
+func deny(reason string) Verdict  { return Verdict{Reason: reason} }
+
+// source is something Refresh keeps up to date: a list, the country file or an
+// allowlist hostname, named by its URL, "db-ip" or the hostname.
+type source struct {
+	name      string
+	every     time.Duration
+	attempted time.Time
+	failures  int
+	ranges    []netlist.Range
+}
+
+func (s *source) due(now time.Time) bool {
+	return s.attempted.IsZero() || now.Sub(s.attempted) >= s.every
+}
+
+func listSources(lists []config.List) []*source {
+	sources := make([]*source, len(lists))
+	for i, l := range lists {
+		sources[i] = &source{name: l.URL, every: time.Duration(l.Every)}
+	}
+	return sources
+}
+
+func rangesOf(sources []*source) []netlist.Range {
+	var all []netlist.Range
+	for _, s := range sources {
+		all = append(all, s.ranges...)
+	}
+	return all
+}
+
+// snapshot holds the lookup tables Decide reads. It is replaced as a whole and
+// never modified; a nil table matches nothing.
+type snapshot struct {
+	countries  *netlist.Table
+	blocklist  *netlist.Table
+	neverBlock *netlist.Table
+	allow      *netlist.Table
+}
+
+func lookup(t *netlist.Table, ip netip.Addr) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	return t.Lookup(ip)
+}
+
+// Refresh makes one pass over every source that is due at now: the country
+// file daily, each list on its own interval and allowlist hostnames every five
+// minutes. It then rebuilds the lookup tables and nftables sets of each side
+// (block: country file and blocklists; allow: addresses, hostnames and
+// never-block lists) that had a source attempted, and of both on the first
+// pass.
+//
+// A source that fails keeps its previous ranges, and a failure never stops the
+// rest of the pass. Refresh returns all failures joined, except hostnames that
+// fail to resolve, which are only logged. It must not run concurrently with
+// itself.
+func (d *Daemon) Refresh(ctx context.Context, now time.Time) error {
+	countriesTried, countriesErr := d.refreshCountries(ctx, now)
+	blocklistsTried, blocklistsErr := d.refreshLists(ctx, now, d.blocklists)
+	neverBlockTried, neverBlockErr := d.refreshLists(ctx, now, d.neverBlock)
+	hostsTried := d.resolveHosts(ctx, now)
+	errs := []error{countriesErr, blocklistsErr, neverBlockErr}
+
+	next := *d.snap.Load()
+	if countriesTried || blocklistsTried || next.countries == nil {
+		errs = append(errs, d.rebuildBlock(&next, now))
+	}
+	if neverBlockTried || hostsTried || next.allow == nil {
+		errs = append(errs, d.rebuildAllow(&next, now))
+	}
+	d.snap.Store(&next)
+	return errors.Join(errs...)
+}
+
+func (d *Daemon) refreshCountries(ctx context.Context, now time.Time) (bool, error) {
+	if !d.dbip.due(now) {
+		return false, nil
+	}
+	current := filepath.Join(d.stateDir, "dbip-country-lite-"+now.UTC().Format("2006-01")+".csv.gz")
+	older := d.olderCountryFiles(current)
+	// An interval of 0 downloads only when this month's file is missing.
+	ranges, err := netlist.Refresh(ctx, d.client, netlist.DBIPURL(now), current, 0, netlist.ParseDBIP)
+	if len(ranges) > 0 {
+		for _, file := range older {
+			os.Remove(file)
+		}
+	} else if len(older) > 0 {
+		ranges, _ = netlist.Refresh(ctx, d.client, "", older[len(older)-1], 0, netlist.ParseDBIP)
+	}
+	return true, d.record(&d.dbip, ranges, err, now)
+}
+
+// olderCountryFiles returns the country files of earlier months, oldest first.
+func (d *Daemon) olderCountryFiles(current string) []string {
+	files, _ := filepath.Glob(filepath.Join(d.stateDir, "dbip-country-lite-*.csv.gz"))
+	slices.Sort(files)
+	return slices.DeleteFunc(files, func(file string) bool { return file >= current })
+}
+
+func (d *Daemon) refreshLists(ctx context.Context, now time.Time, lists []*source) (bool, error) {
+	var tried bool
+	var errs []error
+	for _, s := range lists {
+		if !s.due(now) {
+			continue
+		}
+		tried = true
+		sum := sha256.Sum256([]byte(s.name))
+		path := filepath.Join(d.stateDir, "lists", fmt.Sprintf("%x.txt", sum[:8]))
+		ranges, err := netlist.Refresh(ctx, d.client, s.name, path, s.every, parseList)
+		errs = append(errs, d.record(s, ranges, err, now))
+	}
+	return tried, errors.Join(errs...)
+}
+
+func parseList(r io.Reader) ([]netlist.Range, error) { return netlist.ParseList(r, "") }
+
+// record stores the outcome of an attempt on s. The third failure in a row
+// opens the problem "download:<name>" and the next success closes it.
+func (d *Daemon) record(s *source, ranges []netlist.Range, err error, now time.Time) error {
+	s.attempted = now
+	s.ranges = ranges
+	key := "download:" + s.name
+	if err == nil {
+		s.failures = 0
+		d.closeProblem(key, now)
+		return nil
+	}
+	s.failures++
+	if s.failures >= failuresBeforeProblem {
+		d.openProblem(&d.problems, key, err.Error(), now)
+	}
+	return err
+}
+
+func (d *Daemon) resolveHosts(ctx context.Context, now time.Time) bool {
+	var tried bool
+	for _, s := range d.hosts {
+		if !s.due(now) {
+			continue
+		}
+		tried = true
+		s.attempted = now
+		addrs, err := d.resolve(ctx, s.name)
+		if err != nil {
+			d.log.Warn("resolve allowlist hostname, keeping its previous addresses", "host", s.name, "err", err)
+			continue
+		}
+		s.ranges = addrs
+	}
+	return tried
+}
+
+func (d *Daemon) resolve(ctx context.Context, host string) ([]netlist.Range, error) {
+	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	addrs, err := d.lookup(ctx, host)
+	ranges := make([]netlist.Range, len(addrs))
+	for i, addr := range addrs {
+		addr = addr.Unmap()
+		ranges[i] = netlist.Range{From: addr, To: addr}
+	}
+	return ranges, err
+}
+
+func (d *Daemon) rebuildBlock(next *snapshot, now time.Time) error {
+	blocklists := netlist.StripReserved(netlist.Merge(rangesOf(d.blocklists)))
+	countries := netlist.StripReserved(d.blockedCountryRanges())
+	next.countries = netlist.NewTable(d.dbip.ranges)
+	next.blocklist = netlist.NewTable(blocklists)
+	return d.runNft(nft.ReplaceSet("block", append(countries, blocklists...)), now)
+}
+
+func (d *Daemon) blockedCountryRanges() []netlist.Range {
+	var blocked []netlist.Range
+	for _, r := range d.dbip.ranges {
+		if slices.Contains(d.cfg.Countries.Block, r.Label) {
+			blocked = append(blocked, r)
+		}
+	}
+	return blocked
+}
+
+func (d *Daemon) rebuildAllow(next *snapshot, now time.Time) error {
+	var allowed []netlist.Range
+	for _, p := range d.cfg.AllowPrefixes {
+		allowed = append(allowed, netlist.PrefixRange(p, ""))
+	}
+	allowed = append(allowed, rangesOf(d.hosts)...)
+	neverBlock := netlist.Merge(rangesOf(d.neverBlock))
+	next.allow = netlist.NewTable(netlist.Merge(allowed))
+	next.neverBlock = netlist.NewTable(neverBlock)
+	return d.runNft(nft.ReplaceSet("allow", append(allowed, neverBlock...)), now)
+}
+
+// Decide says whether ip may connect. In dry-run a deny is reported as an
+// allow, keeping its reason, and counted in dryRunDenies.
+func (d *Daemon) Decide(ip netip.Addr, now time.Time) Verdict {
+	v := d.verdict(ip.Unmap(), now)
+	if !v.Allow && d.cfg.DryRun {
+		d.dryRunDenies.Add(1)
+		v.Allow = true
+	}
+	return v
+}
+
+func (d *Daemon) verdict(ip netip.Addr, now time.Time) Verdict {
+	s := d.snap.Load()
+	if _, ok := lookup(s.allow, ip); ok {
+		return allow("allowlist")
+	}
+	if _, ok := lookup(s.neverBlock, ip); ok {
+		text := fmt.Sprintf("/check saw CDN address %s: the proxy is not passing the visitor's real IP (check its trusted proxies)", ip)
+		d.openProblem(&d.requestProblems, "cdn-visitor", text, now)
+		return allow("never-block")
+	}
+	if netlist.IsReserved(ip) {
+		return allow("reserved")
+	}
+	if d.engine.Banned(ip, now) {
+		return deny("banned")
+	}
+	if country, ok := lookup(s.countries, ip); ok && slices.Contains(d.cfg.Countries.Block, country) {
+		return deny("country:" + country)
+	}
+	if _, ok := lookup(s.blocklist, ip); ok {
+		return deny("blocklist")
+	}
+	return allow("ok")
+}

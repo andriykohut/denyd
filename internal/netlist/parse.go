@@ -86,7 +86,7 @@ func parseListLine(line, label string) (Range, bool) {
 		line = object.CIDR
 	}
 	if prefix, err := netip.ParsePrefix(line); err == nil {
-		return prefixRange(prefix, label), true
+		return PrefixRange(prefix, label), true
 	}
 	if addr, err := netip.ParseAddr(line); err == nil {
 		return Range{addr, addr, label}, true
