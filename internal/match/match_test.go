@@ -49,6 +49,8 @@ func TestMatch(t *testing.T) {
 			`{"status":200,"request":{"host":"auth.example.com","client_ip":"2001:db8::7"}}`, ""},
 		{"json when field missing", caddy,
 			`{"status":401,"request":{"client_ip":"2001:db8::7"}}`, ""},
+		{"json IPv6 zone is dropped", caddy,
+			`{"status":401,"request":{"host":"auth.example.com","client_ip":"2001:db8::7%x;flush ruleset"}}`, "2001:db8::7"},
 		{"json value is not an IP", caddy,
 			`{"status":401,"request":{"host":"auth.example.com","client_ip":"not-an-ip"}}`, ""},
 		{"json rule on a plain text line", caddy, `401 auth.example.com 2001:db8::7`, ""},

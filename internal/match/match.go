@@ -18,8 +18,6 @@ type Line struct {
 	Fields map[string]any
 }
 
-// Parse never fails: text that is not a valid JSON object, malformed JSON
-// included, gives a Line with nil Fields.
 func Parse(raw []byte) Line {
 	line := Line{Raw: raw}
 	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
@@ -50,7 +48,8 @@ func New(r config.Rule) (*Matcher, error) {
 }
 
 // Match returns the address the rule finds in l, or false when the line does
-// not match the rule or the text found is not an IP address. An IPv4-mapped
+// not match the rule or the text found is not an IP address. The address has
+// no IPv6 zone, since the zone is free text from the log, and an IPv4-mapped
 // IPv6 address is returned as the IPv4 address, so one host is counted once.
 func (m *Matcher) Match(l Line) (netip.Addr, bool) {
 	text, ok := m.addressText(l)
@@ -61,7 +60,7 @@ func (m *Matcher) Match(l Line) (netip.Addr, bool) {
 	if err != nil {
 		return netip.Addr{}, false
 	}
-	return addr.Unmap(), true
+	return addr.WithZone("").Unmap(), true
 }
 
 func (m *Matcher) addressText(l Line) (string, bool) {
