@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Build the nftables integration test
+        run: CGO_ENABLED=0 go test -c -tags integration -o nft.test ./internal/nft/
+      # An ubuntu:22.04 container runs the oldest nftables we support (1.0.2) in its own network namespace.
+      - name: Run the nftables integration test
+        run: >-
+          docker run --rm --cap-add NET_ADMIN -v "$PWD:/w" -w /w ubuntu:22.04
+          sh -c 'apt-get update -qq && apt-get install -y -qq nftables && ./nft.test -test.v'
