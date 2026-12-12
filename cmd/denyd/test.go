@@ -84,7 +84,11 @@ func runTest(cfg *config.Config, name string, in io.Reader, out io.Writer) error
 		return cmp.Or(cmp.Compare(hits[b], hits[a]), a.Compare(b))
 	})
 	for _, r := range ranges {
-		fmt.Fprintf(out, "%s\t%d hits", rangeText(r), hits[r])
+		count := fmt.Sprintf("%d hits", hits[r])
+		if hits[r] == 1 {
+			count = "1 hit"
+		}
+		fmt.Fprintf(out, "%s\t%s", rangeText(r), count)
 		if hits[r] >= rule.Hits {
 			fmt.Fprintf(out, "\treaches threshold (%d)", rule.Hits)
 		}

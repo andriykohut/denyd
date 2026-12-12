@@ -28,7 +28,8 @@ const usage = `usage: denyd <command> [arguments]
   ban <ip> [-for 1d]      ban an address, for good unless -for is given
   unban <ip>              lift a ban
   bans                    list the bans in force
-  test <rule> <file|->    show what a rule matches in a log, - for stdin
+  test [-config file] <rule> <file|->
+                          show what a rule matches in a log, - for stdin
 `
 
 func main() {

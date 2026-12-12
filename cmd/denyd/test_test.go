@@ -33,6 +33,7 @@ func TestExampleRulesMatchSampleLogs(t *testing.T) {
 			"203.0.113.9\t6 hits\treaches threshold (5)\n",
 			"2001:db8:1:2::/64\t3 hits\n",
 			"198.51.100.20\t2 hits\n",
+			"203.0.113.50\t1 hit\n",
 		}},
 		{"caddy-auth-failures", "caddy.log", []string{
 			"203.0.113.9\t11 hits\treaches threshold (10)\n",

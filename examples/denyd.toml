@@ -26,8 +26,8 @@ url = "https://www.spamhaus.org/drop/drop_v4.json"
 [[blocklist]]
 url = "https://www.spamhaus.org/drop/drop_v6.json"
 
-# FireHOL level 1: an aggregate of several lists, each under its own terms.
-# Credit the FireHOL project.
+# FireHOL level 1: an aggregate of public lists; each source keeps its own terms
+# (see iplists.firehol.org).
 [[blocklist]]
 url = "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset"
 
