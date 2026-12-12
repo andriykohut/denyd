@@ -107,6 +107,7 @@ func TestGuardedAddressesNeverBanned(t *testing.T) {
 		{"127.0.0.1", "reserved"},
 		{"192.0.2.200", "never-block"},
 		{"198.51.100.10", "allowlisted"},
+		{"203.0.113.20", "own"},
 	}
 	for _, tt := range tests {
 		bannedBySSH(d, tt.ip)

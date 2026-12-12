@@ -132,7 +132,7 @@ is an IPv4 or IPv6 address, or an IPv6 /64 prefix as
 lists it.
 An IPv6 address is banned together with its whole /64.
 Any other prefix is refused, and so is an address that is allowlisted,
-never-block, or private or reserved.
+never-block, the server's own, or private or reserved.
 If
 .Xr nft 8
 rejects the change, the ban is still recorded, a later refresh applies it
@@ -335,6 +335,10 @@ Host names, looked up every 5 minutes.
 A name that fails to resolve keeps the addresses it last resolved to, and one
 that has not resolved yet is looked up every minute until it does.
 .El
+.Pp
+The public addresses on the server's own network interfaces are never banned or
+blocked either, without being listed.
+A server behind NAT does not hold its public address, so list it here.
 .Ss [countries]\&
 .Bl -tag -width Ds
 .It Va block Pq Em array of strings
@@ -535,8 +539,8 @@ Lines from a banned address do not count, nor do lines from an address that a
 blocked country or a blocklist already keeps out.
 An IPv6 address is counted and banned with its /64, and an IPv4-mapped IPv6
 address as the IPv4 address.
-An address that is allowlisted, never-block, or private or reserved is never
-banned.
+An address that is allowlisted, never-block, the server's own, or private or
+reserved is never banned.
 .It Va within Pq Em duration
 Required, greater than zero.
 The time in which
@@ -578,8 +582,8 @@ The answer is 403 with the body
 .Li Access denied
 when the address is banned, in a blocked country or in a blocklist.
 Otherwise it is 200 with an empty body.
-An address that is allowlisted, never-block, or private or reserved always
-gets 200.
+An address that is allowlisted, never-block, the server's own, or private or
+reserved always gets 200.
 .Pp
 The check fails open.
 A request that is not from loopback or a Unix socket, or whose header is

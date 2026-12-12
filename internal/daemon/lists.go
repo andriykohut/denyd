@@ -25,9 +25,10 @@ const (
 )
 
 // Verdict is the answer to whether an address may connect. Reason is
-// "allowlist", "never-block", "reserved", "banned", "country:<CC>",
-// "blocklist", "ok", or "no-ip" when a request named no usable address. In
-// dry-run a deny becomes an allow that keeps its Reason and sets WouldDeny.
+// "allowlist", "own" for one of the server's own addresses, "never-block",
+// "reserved", "banned", "country:<CC>", "blocklist", "ok", or "no-ip" when a
+// request named no usable address. In dry-run a deny becomes an allow that
+// keeps its Reason and sets WouldDeny.
 type Verdict struct {
 	Allow     bool
 	Reason    string
@@ -75,6 +76,7 @@ type snapshot struct {
 	blocklist  *netlist.Table
 	neverBlock *netlist.Table
 	allow      *netlist.Table
+	own        *netlist.Table
 	lists      map[string]listStat
 }
 
@@ -87,12 +89,13 @@ func tableLookup(t *netlist.Table, ip netip.Addr) (string, bool) {
 
 // Refresh makes one pass over every source that is due at now: the country
 // file daily, each list on its own interval and allowlist hostnames every five
-// minutes, or on every pass until they first resolve. It then rebuilds the
-// lookup tables and nftables sets of each side (block: country file and
-// blocklists; allow: addresses, hostnames and never-block lists) that had a
-// download attempted or a hostname resolved, or whose last nft push failed, and
-// of both on the first pass. It also pushes the active bans again when the last
-// push of a ban failed.
+// minutes, or on every pass until they first resolve. Every pass also reads the
+// server's own addresses. It then rebuilds the lookup tables and nftables sets
+// of each side (block: country file and blocklists; allow: addresses, hostnames,
+// never-block lists and the server's own addresses) that had a download
+// attempted, a hostname resolved or an own address changed, or whose last nft
+// push failed, and of both on the first pass. It also pushes the active bans
+// again when the last push of a ban failed.
 //
 // A source that fails keeps its previous ranges, and a failure never stops the
 // rest of the pass. Refresh returns all failures joined, except hostnames that
@@ -103,13 +106,14 @@ func (d *Daemon) Refresh(ctx context.Context, now time.Time) error {
 	blocklistsTried, blocklistsErr := d.refreshLists(ctx, now, d.blocklists)
 	neverBlockTried, neverBlockErr := d.refreshLists(ctx, now, d.neverBlock)
 	hostsResolved := d.resolveHosts(ctx, now)
-	errs := []error{countriesErr, blocklistsErr, neverBlockErr}
+	ownChanged, ownErr := d.refreshOwn()
+	errs := []error{countriesErr, blocklistsErr, neverBlockErr, ownErr}
 
 	next := *d.snap.Load()
 	if countriesTried || blocklistsTried || d.blockPushFailed || next.countries == nil {
 		errs = append(errs, d.rebuildBlock(&next, now))
 	}
-	if neverBlockTried || hostsResolved || d.allowPushFailed || next.allow == nil {
+	if neverBlockTried || hostsResolved || ownChanged || d.allowPushFailed || next.allow == nil {
 		errs = append(errs, d.rebuildAllow(&next, now))
 	}
 	errs = append(errs, d.pushBans(nil, now))
@@ -263,6 +267,26 @@ func (d *Daemon) resolve(ctx context.Context, host string) ([]netlist.Range, err
 	return ranges, err
 }
 
+// refreshOwn reads the addresses of the server's network interfaces and reports
+// whether they changed. Reserved ones are left out, since nothing blocks them.
+func (d *Daemon) refreshOwn() (bool, error) {
+	addrs, err := d.interfaceAddrs()
+	if err != nil {
+		return false, fmt.Errorf("read interface addresses: %w", err)
+	}
+	var own []netlist.Range
+	for _, a := range addrs {
+		prefix, err := netip.ParsePrefix(a.String())
+		if err != nil || netlist.IsReserved(prefix.Addr()) {
+			continue
+		}
+		own = append(own, netlist.Range{From: prefix.Addr(), To: prefix.Addr()})
+	}
+	changed := !slices.Equal(own, d.own)
+	d.own = own
+	return changed, nil
+}
+
 func (d *Daemon) rebuildBlock(next *snapshot, now time.Time) error {
 	blocklists := netlist.StripReserved(netlist.Merge(rangesOf(d.blocklists)))
 	next.countries = d.countries
@@ -285,7 +309,8 @@ func (d *Daemon) rebuildAllow(next *snapshot, now time.Time) error {
 	neverBlock := netlist.Merge(rangesOf(d.neverBlock))
 	next.allow = netlist.NewTable(netlist.Merge(allowed))
 	next.neverBlock = netlist.NewTable(neverBlock)
-	err := d.replaceSet("allow", append(allowed, neverBlock...), now)
+	next.own = netlist.NewTable(netlist.Merge(d.own))
+	err := d.replaceSet("allow", slices.Concat(allowed, neverBlock, d.own), now)
 	d.allowPushFailed = err != nil
 	return err
 }
@@ -299,11 +324,14 @@ func (d *Daemon) Decide(ip netip.Addr, now time.Time) Verdict {
 	return v
 }
 
-// exemption returns "allowlist", "never-block" or "reserved" when ip must
-// never be blocked or banned, and "" otherwise.
+// exemption returns "allowlist", "own", "never-block" or "reserved" when ip
+// must never be blocked or banned, and "" otherwise.
 func (s *snapshot) exemption(ip netip.Addr) string {
 	if _, ok := tableLookup(s.allow, ip); ok {
 		return "allowlist"
+	}
+	if _, ok := tableLookup(s.own, ip); ok {
+		return "own"
 	}
 	if _, ok := tableLookup(s.neverBlock, ip); ok {
 		return "never-block"

@@ -64,7 +64,9 @@ Full reference: `man denyd`.
 - `[http] listen`: where `/check`, `/bans` and `/metrics` are served. Default
   `127.0.0.1:9737`.
 - `[allow]`: `addresses` (addresses and CIDR ranges) and `hostnames` (looked up
-  every 5 minutes) that are never banned or blocked.
+  every 5 minutes) that are never banned or blocked. The public addresses on
+  the server's own network interfaces never are either. If the server is behind
+  NAT, list its public address here.
 - `[[never_block]]`: URLs of address lists that are never banned or dropped,
   for a CDN's edge ranges. The example lists Cloudflare's.
 - `[[blocklist]]`: URLs of address lists to drop: one address or CIDR range per
@@ -268,8 +270,8 @@ usage: denyd <command> [arguments]
 `ban`, `unban` and `bans` talk to the running daemon and need root. `ban` and
 `unban` take an address, or an IPv6 /64 as `bans` lists it. `ban` replaces any
 ban in force on the address and refuses allowlisted, never-block and private
-or reserved addresses. `unban` also forgets the address's ban history, so its
-next ban starts at the first step of the ladder.
+or reserved addresses and the server's own. `unban` also forgets the address's
+ban history, so its next ban starts at the first step of the ladder.
 
     $ sudo denyd bans
     IP                 COUNTRY  RULE    STEP  EXPIRES
