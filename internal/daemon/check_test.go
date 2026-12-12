@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -28,8 +29,22 @@ var now = time.Now()
 
 var (
 	blockScript = nft.ReplaceSet("block", []netlist.Range{addrRange("192.0.2.0", "192.0.2.127"), addrRange("203.0.113.0", "203.0.113.255")})
-	allowScript = nft.ReplaceSet("allow", []netlist.Range{addrRange("192.0.2.128", "192.0.2.255"), addrRange("198.51.100.10", "198.51.100.10")})
+	allowScript = nft.ReplaceSet("allow", []netlist.Range{addrRange("192.0.2.128", "192.0.2.255"), addrRange("198.51.100.10", "198.51.100.10"), addrRange("203.0.113.20", "203.0.113.20")})
 )
+
+// serverAddrs stands in for the server's interfaces: loopback, a private
+// address and a public one in the blocked country.
+func serverAddrs() ([]net.Addr, error) {
+	return []net.Addr{ifaceAddr("127.0.0.1/8"), ifaceAddr("10.0.0.5/8"), ifaceAddr("203.0.113.20/24")}, nil
+}
+
+func ifaceAddr(cidr string) net.Addr {
+	ip, network, err := net.ParseCIDR(cidr)
+	if err != nil {
+		panic(err)
+	}
+	return &net.IPNet{IP: ip, Mask: network.Mask}
+}
 
 // refreshed returns a daemon that has done its first Refresh, and the nft
 // scripts it has run.
@@ -86,7 +101,7 @@ notify = true
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := daemon.New(daemon.Options{Config: cfg, StateDir: stateDir, Nft: runNft, Logger: logger})
+	d, err := daemon.New(daemon.Options{Config: cfg, StateDir: stateDir, Nft: runNft, Logger: logger, InterfaceAddrs: serverAddrs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,6 +146,7 @@ func TestDecide(t *testing.T) {
 		{"192.0.2.5", false, "blocklist"},
 		{"192.0.2.200", true, "never-block"},
 		{"10.1.2.3", true, "reserved"},
+		{"203.0.113.20", true, "own"},
 	}
 	for _, tt := range tests {
 		got := d.Decide(netip.MustParseAddr(tt.ip), now)
@@ -143,6 +159,57 @@ func TestDecide(t *testing.T) {
 		if !slices.Contains(*scripts, want) {
 			t.Errorf("nft scripts %q lack %q", *scripts, want)
 		}
+	}
+}
+
+func TestOwnAddressesAreFollowed(t *testing.T) {
+	stateDir := t.TempDir()
+	writeCountryFile(t, countryFile(stateDir, now), dbipRows)
+	cfg, err := config.Parse([]byte("[countries]\nblock = [\"XX\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scripts []string
+	var addrs []net.Addr
+	var addrsErr error
+	d, err := daemon.New(daemon.Options{
+		Config:         cfg,
+		StateDir:       stateDir,
+		Nft:            func(script string) error { scripts = append(scripts, script); return nil },
+		InterfaceAddrs: func() ([]net.Addr, error) { return addrs, addrsErr },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip := netip.MustParseAddr("203.0.113.20")
+
+	if err := d.Refresh(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Decide(ip, now); got.Reason != "country:XX" {
+		t.Errorf("before the server has the address, Decide = %+v, want country:XX", got)
+	}
+
+	addrs = []net.Addr{ifaceAddr("203.0.113.20/24")}
+	scripts = nil
+	later := now.Add(time.Minute)
+	if err := d.Refresh(t.Context(), later); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Decide(ip, later); got.Reason != "own" {
+		t.Errorf("once the server has the address, Decide = %+v, want own", got)
+	}
+	if want := nft.ReplaceSet("allow", []netlist.Range{addrRange("203.0.113.20", "203.0.113.20")}); !slices.Contains(scripts, want) {
+		t.Errorf("nft scripts %q lack %q", scripts, want)
+	}
+
+	addrs, addrsErr = nil, errors.New("netlink is down")
+	later = later.Add(time.Minute)
+	if err := d.Refresh(t.Context(), later); !errors.Is(err, addrsErr) {
+		t.Errorf("Refresh = %v, want %v", err, addrsErr)
+	}
+	if got := d.Decide(ip, later); got.Reason != "own" {
+		t.Errorf("after a failed look at the interfaces, Decide = %+v, want own", got)
 	}
 }
 

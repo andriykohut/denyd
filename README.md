@@ -64,7 +64,9 @@ Full reference: `man denyd`.
 - `[http] listen`: where `/check`, `/bans` and `/metrics` are served. Default
   `127.0.0.1:9737`.
 - `[allow]`: `addresses` (addresses and CIDR ranges) and `hostnames` (looked up
-  every 5 minutes) that are never banned or blocked.
+  every 5 minutes) that are never banned or blocked. The public addresses on
+  the server's own network interfaces never are either. If the server is behind
+  NAT, list its public address here.
 - `[[never_block]]`: URLs of address lists that are never banned or dropped,
   for a CDN's edge ranges. The example lists Cloudflare's.
 - `[[blocklist]]`: URLs of address lists to drop: one address or CIDR range per
@@ -84,7 +86,7 @@ Full reference: `man denyd`.
 - `[[rule]]`: turns log lines into bans.
   - `source`: `"journald"`, or the absolute path of a log file. A file is
     followed across rotation, and one that does not exist yet is read once it
-    appears.
+    appears. denyd logs a warning at start when the file is missing.
   - `regex` with a named group `ip`; or, for JSON lines, `ip`: the dotted path
     of the field that holds the address, such as `request.client_ip`. A
     journald rule matches its regex against `MESSAGE`.
@@ -268,8 +270,8 @@ usage: denyd <command> [arguments]
 `ban`, `unban` and `bans` talk to the running daemon and need root. `ban` and
 `unban` take an address, or an IPv6 /64 as `bans` lists it. `ban` replaces any
 ban in force on the address and refuses allowlisted, never-block and private
-or reserved addresses. `unban` also forgets the address's ban history, so its
-next ban starts at the first step of the ladder.
+or reserved addresses and the server's own. `unban` also forgets the address's
+ban history, so its next ban starts at the first step of the ladder.
 
     $ sudo denyd bans
     IP                 COUNTRY  RULE    STEP  EXPIRES
@@ -291,6 +293,7 @@ also exits 1 when no line matches.
 |---|---|---|
 | `denyd_bans_total` | counter | `rule`, `country` |
 | `denyd_rule_hits_total` | counter | `rule` |
+| `denyd_lines_read_total` | counter | `source`: `journald` or the file's path |
 | `denyd_active_bans` | gauge | |
 | `denyd_checks_total` | counter | `result`: `allow`, `deny`, `would_deny` |
 | `denyd_check_duration_seconds` | histogram | |
@@ -298,7 +301,9 @@ also exits 1 when no line matches.
 | `denyd_list_entries` | gauge | `list` |
 
 `denyd_bans_total` counts bans made by rules; `would_deny` counts visitors
-dry-run let through.
+dry-run let through. `denyd_rule_hits_total` and `denyd_lines_read_total` start
+at 0 for every rule and source, so one that stays at 0 points to a rule that
+never matches or a log that is never read.
 
 `GET /bans` lists the bans in force as JSON. `country` is empty when the
 address is not in the country data, and `expires` is left out of a permanent

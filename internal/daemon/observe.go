@@ -28,13 +28,14 @@ type BanView struct {
 }
 
 // Observe feeds one record from source, "journald" or a log file path, to the
-// rules that read it. A matched address that is allowlisted, never-block or
-// reserved is never banned, and one that a blocked country or a blocklist
-// already keeps out does not count. A hit that reaches a rule's threshold bans
-// the address in nftables and in the state file, and tells the webhook if the
-// rule asks for it. In dry-run the ban is only logged, counted and listed by
-// Bans, and the webhook hears nothing.
+// rules that read it. A matched address that is allowlisted, the server's own,
+// never-block or reserved is never banned, and one that a blocked country or a
+// blocklist already keeps out does not count. A hit that reaches a rule's
+// threshold bans the address in nftables and in the state file, and tells the
+// webhook if the rule asks for it. In dry-run the ban is only logged, counted
+// and listed by Bans, and the webhook hears nothing.
 func (d *Daemon) Observe(source string, raw []byte, now time.Time) {
+	d.metrics.lineRead(source)
 	line := match.Parse(raw)
 	for _, r := range d.rules[source] {
 		ip, ok := r.matcher.Match(line)
@@ -53,8 +54,9 @@ func (d *Daemon) Observe(source string, raw []byte, now time.Time) {
 
 // guarded reports whether a hit from ip must not count: ip is exempt from bans,
 // or a blocked country or a blocklist already keeps it out, so its lines record
-// denyd's own refusals. Never-block and reserved addresses are logged, because a
-// rule matching one points to a misconfigured rule or proxy.
+// denyd's own refusals. Own, never-block and reserved addresses are logged: a
+// rule matching one points to a misconfigured rule or proxy, or to a program on
+// this server that trips the rule.
 func (d *Daemon) guarded(rule string, ip netip.Addr, now time.Time) bool {
 	s := d.snap.Load()
 	reason := s.exemption(ip)
@@ -63,6 +65,8 @@ func (d *Daemon) guarded(rule string, ip netip.Addr, now time.Time) bool {
 		d.log.Warn("not banning a never-block address", "rule", rule, "ip", ip)
 		text := fmt.Sprintf("rule %s matched CDN address %s: the log has the proxy's address, not the visitor's", rule, ip)
 		d.openProblem(&d.requestProblems, "cdn-visitor", text, now)
+	case "own":
+		d.log.Warn("not banning the server's own address", "rule", rule, "ip", ip)
 	case "reserved":
 		d.log.Warn("not banning a reserved address", "rule", rule, "ip", ip)
 	}
@@ -107,10 +111,10 @@ func banEvent(v BanView, duration string) notify.Event {
 }
 
 // BanIP bans the range of ip for dur, or forever when dur is 0, replacing any
-// ban in force on it. It refuses a negative dur and allowlisted, never-block
-// and reserved addresses. The ban is logged but never sent to the webhook. When
-// nft fails the ban is still recorded, and the error is returned along with its
-// view.
+// ban in force on it. It refuses a negative dur and allowlisted, own,
+// never-block and reserved addresses. The ban is logged but never sent to the
+// webhook. When nft fails the ban is still recorded, and the error is returned
+// along with its view.
 func (d *Daemon) BanIP(ip netip.Addr, dur time.Duration, now time.Time) (BanView, error) {
 	ip = ip.Unmap()
 	if dur < 0 {

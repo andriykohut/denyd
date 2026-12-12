@@ -29,14 +29,15 @@ const (
 )
 
 // Options configures New. Nft applies a script to nftables; in production it
-// is nft.Run. A nil HTTPClient means a client with a one-minute timeout and a
-// nil Logger discards everything.
+// is nft.Run. A nil HTTPClient means a client with a one-minute timeout, a nil
+// Logger discards everything, and a nil InterfaceAddrs means net.InterfaceAddrs.
 type Options struct {
-	Config     *config.Config
-	StateDir   string
-	Nft        func(script string) error
-	HTTPClient *http.Client
-	Logger     *slog.Logger
+	Config         *config.Config
+	StateDir       string
+	Nft            func(script string) error
+	HTTPClient     *http.Client
+	Logger         *slog.Logger
+	InterfaceAddrs func() ([]net.Addr, error)
 }
 
 type Daemon struct {
@@ -65,6 +66,8 @@ type Daemon struct {
 	// lookup is a field so tests can replace DNS.
 	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 
+	interfaceAddrs func() ([]net.Addr, error)
+
 	// problems are opened and closed by the code that hits them. Only
 	// requestProblems are ever expired: expiring problems would close a
 	// download problem between its hourly or daily retries.
@@ -83,6 +86,7 @@ type Daemon struct {
 	blocklists []*source
 	neverBlock []*source
 	hosts      []*source
+	own        []netlist.Range // the server's own addresses, without reserved ones
 
 	// A side whose last nft push failed is rebuilt and pushed again on the
 	// next Refresh, whether or not any of its sources is due.
@@ -110,19 +114,24 @@ func New(o Options) (*Daemon, error) {
 		nft:        o.Nft,
 		client:     o.HTTPClient,
 		log:        o.Logger,
-		metrics:    newMetrics(),
+		metrics:    newMetrics(cfg.Rules),
 		rules:      rules,
 		lookup:     lookupHost,
 		dbip:       source{name: "db-ip", every: dbipEvery},
 		countries:  netlist.NewTable(nil),
 		blocklists: listSources(cfg.Blocklists),
 		neverBlock: listSources(cfg.NeverBlock),
+
+		interfaceAddrs: o.InterfaceAddrs,
 	}
 	if d.client == nil {
 		d.client = &http.Client{Timeout: time.Minute}
 	}
 	if d.log == nil {
 		d.log = slog.New(slog.DiscardHandler)
+	}
+	if d.interfaceAddrs == nil {
+		d.interfaceAddrs = net.InterfaceAddrs
 	}
 	for _, host := range cfg.Allow.Hostnames {
 		d.hosts = append(d.hosts, &source{name: host, every: hostsEvery})

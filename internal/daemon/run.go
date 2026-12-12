@@ -135,8 +135,14 @@ func (d *Daemon) flushNotifications(now time.Time) {
 
 // followSource feeds the lines of source to Observe until ctx is done. A
 // follower that stops, even without an error, is started again after
-// followerRestartDelay; lines logged in between are lost.
+// followerRestartDelay; lines logged in between are lost. A log file that does
+// not exist is waited for, with a warning, since its path may be misspelt.
 func (d *Daemon) followSource(ctx context.Context, source string) {
+	if source != "journald" {
+		if _, err := os.Stat(source); errors.Is(err, os.ErrNotExist) {
+			d.log.Warn("log file does not exist, waiting for it", "source", source)
+		}
+	}
 	lines := make(chan []byte)
 	go func() {
 		defer close(lines)
