@@ -1,6 +1,6 @@
 // Package daemon ties denyd together: it keeps the country file, blocklists
-// and allowlist fresh, pushes them to nftables, and answers the reverse
-// proxy's per-request check.
+// and allowlist fresh, pushes them to nftables, turns matched log lines into
+// bans, and answers the reverse proxy's per-request check.
 package daemon
 
 import (
@@ -12,15 +12,20 @@ import (
 	"net/netip"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/andriykohut/denyd/internal/ban"
 	"github.com/andriykohut/denyd/internal/config"
+	"github.com/andriykohut/denyd/internal/match"
 	"github.com/andriykohut/denyd/internal/notify"
 )
 
-const postTimeout = 30 * time.Second
+const (
+	postTimeout = 30 * time.Second
+	stateFile   = "state.json"
+)
 
 // Options configures New. Nft applies a script to nftables; in production it
 // is nft.Run. A nil HTTPClient means a client with a one-minute timeout and a
@@ -41,6 +46,14 @@ type Daemon struct {
 	log      *slog.Logger
 	engine   *ban.Engine
 	notifier *notify.Notifier // nil when no webhook is configured
+	metrics  *metrics
+
+	// rules are the log rules grouped by their source, "journald" or a path.
+	rules map[string][]ruleMatcher
+
+	// saveMu keeps an older state snapshot from being renamed over a newer one
+	// when several log followers ban at once.
+	saveMu sync.Mutex
 
 	// lookup is a field so tests can replace DNS.
 	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
@@ -51,8 +64,7 @@ type Daemon struct {
 	problems        notify.Problems
 	requestProblems notify.Problems
 
-	snap         atomic.Pointer[snapshot]
-	dryRunDenies atomic.Int64
+	snap atomic.Pointer[snapshot]
 
 	dbip       source
 	blocklists []*source
@@ -65,16 +77,28 @@ type Daemon struct {
 	allowPushFailed bool
 }
 
+type ruleMatcher struct {
+	rule    config.Rule
+	matcher *match.Matcher
+}
+
 // New builds a Daemon. Outside dry-run it restores the bans in
 // <StateDir>/state.json; in dry-run it starts empty and never touches the file.
+// It fails when a rule's regular expression does not compile.
 func New(o Options) (*Daemon, error) {
 	cfg := o.Config
+	rules, err := ruleMatchers(cfg.Rules)
+	if err != nil {
+		return nil, err
+	}
 	d := &Daemon{
 		cfg:        cfg,
 		stateDir:   o.StateDir,
 		nft:        o.Nft,
 		client:     o.HTTPClient,
 		log:        o.Logger,
+		metrics:    newMetrics(),
+		rules:      rules,
 		lookup:     lookupHost,
 		dbip:       source{name: "db-ip", every: dbipEvery},
 		blocklists: listSources(cfg.Blocklists),
@@ -95,14 +119,25 @@ func New(o Options) (*Daemon, error) {
 
 	st := ban.State{Version: 1}
 	if !cfg.DryRun {
-		var err error
-		if st, err = ban.LoadState(filepath.Join(o.StateDir, "state.json")); err != nil {
+		if st, err = ban.LoadState(filepath.Join(o.StateDir, stateFile)); err != nil {
 			return nil, fmt.Errorf("load state: %w", err)
 		}
 	}
 	d.engine = ban.NewEngine(ruleLimits(cfg.Rules), time.Duration(cfg.ForgetAfter), st, time.Now())
 	d.snap.Store(&snapshot{})
 	return d, nil
+}
+
+func ruleMatchers(rules []config.Rule) (map[string][]ruleMatcher, error) {
+	bySource := map[string][]ruleMatcher{}
+	for _, r := range rules {
+		m, err := match.New(r)
+		if err != nil {
+			return nil, err
+		}
+		bySource[r.Source] = append(bySource[r.Source], ruleMatcher{rule: r, matcher: m})
+	}
+	return bySource, nil
 }
 
 func lookupHost(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -129,14 +164,19 @@ func (d *Daemon) closeProblem(p *notify.Problems, key string, now time.Time) {
 	}
 }
 
-// report logs e and, when a webhook is configured, posts it unless the
-// notifier holds it back to group with other events.
+// report logs e and then sends it with notify.
 func (d *Daemon) report(e notify.Event, now time.Time) {
 	level := slog.LevelInfo
 	if strings.HasPrefix(e.Text, "Problem:") {
 		level = slog.LevelWarn
 	}
 	d.log.Log(context.Background(), level, e.Text)
+	d.notify(e, now)
+}
+
+// notify posts e when a webhook is configured, unless the notifier holds it
+// back to group with other events.
+func (d *Daemon) notify(e notify.Event, now time.Time) {
 	if d.notifier == nil {
 		return
 	}

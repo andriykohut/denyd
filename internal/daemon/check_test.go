@@ -35,8 +35,13 @@ var (
 // scripts it has run.
 func refreshed(t *testing.T, dryRun bool) (*daemon.Daemon, *[]string) {
 	t.Helper()
+	return refreshedIn(t, t.TempDir(), dryRun, nil)
+}
+
+func refreshedIn(t *testing.T, stateDir string, dryRun bool, logger *slog.Logger) (*daemon.Daemon, *[]string) {
+	t.Helper()
 	var scripts []string
-	d := newDaemon(t, dryRun, func(script string) error { scripts = append(scripts, script); return nil }, nil)
+	d := newDaemonIn(t, stateDir, dryRun, func(script string) error { scripts = append(scripts, script); return nil }, logger)
 	if err := d.Refresh(t.Context(), now); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +50,11 @@ func refreshed(t *testing.T, dryRun bool) (*daemon.Daemon, *[]string) {
 
 func newDaemon(t *testing.T, dryRun bool, runNft func(script string) error, logger *slog.Logger) *daemon.Daemon {
 	t.Helper()
-	stateDir := t.TempDir()
+	return newDaemonIn(t, t.TempDir(), dryRun, runNft, logger)
+}
+
+func newDaemonIn(t *testing.T, stateDir string, dryRun bool, runNft func(script string) error, logger *slog.Logger) *daemon.Daemon {
+	t.Helper()
 	writeCountryFile(t, stateDir)
 	bodies := map[string]string{"/block": "192.0.2.0/25\n", "/never": "192.0.2.128/25\n"}
 	lists := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,6 +73,15 @@ every = "1h"
 [[never_block]]
 url = "%[2]s/never"
 every = "1h"
+[[rule]]
+name = "ssh"
+source = "journald"
+unit = "ssh.service"
+regex = 'Failed password for .* from (?P<ip>\S+)'
+hits = 2
+within = "10m"
+ban = ["1h", "1d"]
+notify = true
 `, dryRun, lists.URL))
 	if err != nil {
 		t.Fatal(err)

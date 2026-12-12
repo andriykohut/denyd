@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/netip"
@@ -11,18 +12,47 @@ import (
 // header through and 403 turns them away. The header is believed only when it
 // comes from this machine; a missing, untrusted or invalid one is answered with
 // 200, so a misconfigured proxy never locks everybody out.
+//
+// GET /bans lists the bans in force as JSON, and GET /metrics serves Prometheus
+// metrics.
 func (d *Daemon) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /check", d.check)
+	mux.HandleFunc("GET /bans", d.serveBans)
+	mux.HandleFunc("GET /metrics", d.serveMetrics)
 	return mux
 }
 
 func (d *Daemon) check(w http.ResponseWriter, r *http.Request) {
-	if d.checkRequest(r, time.Now()).Allow {
+	start := time.Now()
+	v := d.checkRequest(r, start)
+	d.metrics.check(checkResult(v), time.Since(start))
+	if v.Allow {
 		return
 	}
 	w.WriteHeader(http.StatusForbidden)
 	io.WriteString(w, "Access denied")
+}
+
+func checkResult(v Verdict) string {
+	switch {
+	case v.WouldDeny:
+		return "would_deny"
+	case !v.Allow:
+		return "deny"
+	default:
+		return "allow"
+	}
+}
+
+func (d *Daemon) serveBans(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(d.Bans(time.Now()))
+}
+
+func (d *Daemon) serveMetrics(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	d.metrics.write(w, len(d.engine.Active(time.Now())), d.snap.Load().lists)
 }
 
 func (d *Daemon) checkRequest(r *http.Request, now time.Time) Verdict {

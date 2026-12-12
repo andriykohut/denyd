@@ -1,0 +1,168 @@
+package daemon
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"path/filepath"
+	"time"
+
+	"github.com/andriykohut/denyd/internal/ban"
+	"github.com/andriykohut/denyd/internal/config"
+	"github.com/andriykohut/denyd/internal/match"
+	"github.com/andriykohut/denyd/internal/nft"
+	"github.com/andriykohut/denyd/internal/notify"
+)
+
+// BanView is a ban as /bans and the control CLI show it. IP is the banned key:
+// the address for IPv4, the /64 prefix for IPv6. Country is "" when the address
+// is not in the country file, and Expires is the zero time for a permanent ban.
+type BanView struct {
+	IP      string    `json:"ip"`
+	Country string    `json:"country"`
+	Rule    string    `json:"rule"`
+	Since   time.Time `json:"since"`
+	Expires time.Time `json:"expires"`
+	Step    int       `json:"step"`
+}
+
+// Observe feeds one record from source, "journald" or a log file path, to the
+// rules that read it. A matched address that is allowlisted, never-block or
+// reserved is never banned. A hit that reaches a rule's threshold bans the
+// address in nftables and in the state file, and tells the webhook if the rule
+// asks for it. In dry-run the ban is only logged and listed by Bans.
+func (d *Daemon) Observe(source string, raw []byte, now time.Time) {
+	line := match.Parse(raw)
+	for _, r := range d.rules[source] {
+		ip, ok := r.matcher.Match(line)
+		if !ok {
+			continue
+		}
+		d.metrics.ruleHit(r.rule.Name)
+		if d.guarded(r.rule.Name, ip, now) {
+			continue
+		}
+		if b, banned := d.engine.Hit(r.rule.Name, ip, now); banned {
+			d.applyBan(r.rule, b, now)
+		}
+	}
+}
+
+// guarded reports whether ip is exempt from bans. Never-block and reserved
+// addresses are logged, because a rule matching one points to a misconfigured
+// rule or proxy.
+func (d *Daemon) guarded(rule string, ip netip.Addr, now time.Time) bool {
+	reason := d.snap.Load().exemption(ip)
+	switch reason {
+	case "never-block":
+		d.log.Warn("not banning a never-block address", "rule", rule, "ip", ip)
+		text := fmt.Sprintf("rule %s matched CDN address %s: the log has the proxy's address, not the visitor's", rule, ip)
+		d.openProblem(&d.requestProblems, "cdn-visitor", text, now)
+	case "reserved":
+		d.log.Warn("not banning a reserved address", "rule", rule, "ip", ip)
+	}
+	return reason != ""
+}
+
+func (d *Daemon) applyBan(r config.Rule, b ban.Ban, now time.Time) {
+	// runNft turns a failure into a problem, so the ban stays on record.
+	_ = d.runNft("bans", nft.AddBans([]ban.Ban{b}, now), now)
+	d.saveState(now)
+
+	v := d.view(b)
+	duration := config.FormatDuration(b.Expires.Sub(b.Since))
+	message := "ban"
+	if d.cfg.DryRun {
+		message = "would-ban"
+	}
+	d.log.Info(message, "ip", v.IP, "country", v.Country, "rule", v.Rule, "step", v.Step, "duration", duration)
+	d.metrics.ban(v.Rule, v.Country)
+	if r.Notify {
+		d.notify(banEvent(v, duration), now)
+	}
+}
+
+func banEvent(v BanView, duration string) notify.Event {
+	who := v.IP
+	if v.Country != "" {
+		who += " (" + v.Country + ")"
+	}
+	return notify.Event{
+		Text:     fmt.Sprintf("Banned %s by %s for %s", who, v.Rule, duration),
+		IP:       v.IP,
+		Country:  v.Country,
+		Rule:     v.Rule,
+		Duration: duration,
+		Step:     v.Step,
+	}
+}
+
+// BanIP bans the range of ip for dur, or forever when dur is 0, replacing any
+// ban in force on it. It refuses allowlisted, never-block and reserved
+// addresses. When nft fails the ban is still recorded and the error is returned
+// along with its view.
+func (d *Daemon) BanIP(ip netip.Addr, dur time.Duration, now time.Time) (BanView, error) {
+	ip = ip.Unmap()
+	if reason := d.snap.Load().exemption(ip); reason != "" {
+		return BanView{}, fmt.Errorf("refusing to ban %s: %s address", ip, reason)
+	}
+	replacing := d.engine.Banned(ip, now)
+	b := d.engine.Ban(ip, dur, now)
+
+	// Two scripts, because nft applies a script atomically and a delete of an
+	// element that is already gone would take the add down with it.
+	var errs []error
+	if replacing {
+		errs = append(errs, d.runNft("bans", nft.DeleteBan(b), now))
+	}
+	errs = append(errs, d.runNft("bans", nft.AddBans([]ban.Ban{b}, now), now))
+	d.saveState(now)
+	return d.view(b), errors.Join(errs...)
+}
+
+// UnbanIP lifts the ban on the range of ip and returns it. It returns an error
+// when there is none.
+func (d *Daemon) UnbanIP(ip netip.Addr, now time.Time) (BanView, error) {
+	ip = ip.Unmap()
+	b, ok := d.engine.Unban(ip)
+	if !ok {
+		return BanView{}, fmt.Errorf("%s is not banned", ip)
+	}
+	err := d.runNft("bans", nft.DeleteBan(b), now)
+	d.saveState(now)
+	return d.view(b), err
+}
+
+// Bans returns the bans in force at now, oldest first. In dry-run these are the
+// bans that would have been made.
+func (d *Daemon) Bans(now time.Time) []BanView {
+	active := d.engine.Active(now)
+	views := make([]BanView, len(active))
+	for i, b := range active {
+		views[i] = d.view(b)
+	}
+	return views
+}
+
+func (d *Daemon) view(b ban.Ban) BanView {
+	country, _ := tableLookup(d.snap.Load().countries, b.Key.Addr())
+	ip := b.Key.Addr().String()
+	if !b.Key.IsSingleIP() {
+		ip = b.Key.String()
+	}
+	return BanView{IP: ip, Country: country, Rule: b.Rule, Since: b.Since, Expires: b.Expires, Step: b.Step}
+}
+
+// saveState writes the bans and ban history to the state file, except in
+// dry-run. A failure is logged and otherwise ignored: the bans stay in force
+// until the daemon restarts.
+func (d *Daemon) saveState(now time.Time) {
+	if d.cfg.DryRun {
+		return
+	}
+	d.saveMu.Lock()
+	defer d.saveMu.Unlock()
+	if err := ban.SaveState(filepath.Join(d.stateDir, stateFile), d.engine.State(now)); err != nil {
+		d.log.Error("save state", "err", err)
+	}
+}

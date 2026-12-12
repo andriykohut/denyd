@@ -26,10 +26,12 @@ const (
 
 // Verdict is the answer to whether an address may connect. Reason is
 // "allowlist", "never-block", "reserved", "banned", "country:<CC>",
-// "blocklist", "ok", or "no-ip" when a request named no usable address.
+// "blocklist", "ok", or "no-ip" when a request named no usable address. In
+// dry-run a deny becomes an allow that keeps its Reason and sets WouldDeny.
 type Verdict struct {
-	Allow  bool
-	Reason string
+	Allow     bool
+	Reason    string
+	WouldDeny bool
 }
 
 func allow(reason string) Verdict { return Verdict{Allow: true, Reason: reason} }
@@ -41,6 +43,7 @@ type source struct {
 	name      string
 	every     time.Duration
 	attempted time.Time
+	updated   time.Time // of the last attempt that succeeded
 	failures  int
 	ranges    []netlist.Range
 }
@@ -72,6 +75,7 @@ type snapshot struct {
 	blocklist  *netlist.Table
 	neverBlock *netlist.Table
 	allow      *netlist.Table
+	lists      map[string]listStat
 }
 
 func tableLookup(t *netlist.Table, ip netip.Addr) (string, bool) {
@@ -106,6 +110,7 @@ func (d *Daemon) Refresh(ctx context.Context, now time.Time) error {
 	if neverBlockTried || hostsTried || d.allowPushFailed || next.allow == nil {
 		errs = append(errs, d.rebuildAllow(&next, now))
 	}
+	next.lists = d.listStats()
 	d.snap.Store(&next)
 	return errors.Join(errs...)
 }
@@ -183,6 +188,7 @@ func (d *Daemon) record(s *source, ranges []netlist.Range, err error, now time.T
 	key := "download:" + s.name
 	if err == nil {
 		s.failures = 0
+		s.updated = now
 		d.closeProblem(&d.problems, key, now)
 		return nil
 	}
@@ -261,29 +267,38 @@ func (d *Daemon) rebuildAllow(next *snapshot, now time.Time) error {
 	return err
 }
 
-// Decide says whether ip may connect. In dry-run a deny is reported as an
-// allow, keeping its reason, and counted in dryRunDenies.
+// Decide says whether ip may connect.
 func (d *Daemon) Decide(ip netip.Addr, now time.Time) Verdict {
 	v := d.verdict(ip.Unmap(), now)
 	if !v.Allow && d.cfg.DryRun {
-		d.dryRunDenies.Add(1)
-		v.Allow = true
+		v.Allow, v.WouldDeny = true, true
 	}
 	return v
 }
 
-func (d *Daemon) verdict(ip netip.Addr, now time.Time) Verdict {
-	s := d.snap.Load()
+// exemption returns "allowlist", "never-block" or "reserved" when ip must
+// never be blocked or banned, and "" otherwise.
+func (s *snapshot) exemption(ip netip.Addr) string {
 	if _, ok := tableLookup(s.allow, ip); ok {
-		return allow("allowlist")
+		return "allowlist"
 	}
 	if _, ok := tableLookup(s.neverBlock, ip); ok {
-		text := fmt.Sprintf("/check saw CDN address %s: the proxy is not passing the visitor's real IP (check its trusted proxies)", ip)
-		d.openProblem(&d.requestProblems, "cdn-visitor", text, now)
-		return allow("never-block")
+		return "never-block"
 	}
 	if netlist.IsReserved(ip) {
-		return allow("reserved")
+		return "reserved"
+	}
+	return ""
+}
+
+func (d *Daemon) verdict(ip netip.Addr, now time.Time) Verdict {
+	s := d.snap.Load()
+	if reason := s.exemption(ip); reason != "" {
+		if reason == "never-block" {
+			text := fmt.Sprintf("/check saw CDN address %s: the proxy is not passing the visitor's real IP (check its trusted proxies)", ip)
+			d.openProblem(&d.requestProblems, "cdn-visitor", text, now)
+		}
+		return allow(reason)
 	}
 	if d.engine.Banned(ip, now) {
 		return deny("banned")
