@@ -82,6 +82,8 @@ func newDaemonIn(t *testing.T, stateDir string, dryRun bool, runNft func(script 
 	t.Cleanup(lists.Close)
 	cfg, err := config.Parse(fmt.Appendf(nil, `
 dry_run = %t
+[http]
+listen = "127.0.0.1:0"
 [allow]
 addresses = ["198.51.100.10"]
 [countries]

@@ -36,6 +36,9 @@ const (
 // restore or first Refresh is logged and does not stop start-up. In dry-run,
 // start-up instead deletes the nft table, if there is one, and nft is not run
 // again.
+//
+// Outside dry-run, hits that have not led to a ban are saved once a minute when
+// more have counted, and when Run returns after start-up.
 func (d *Daemon) Run(ctx context.Context, controlSocket string) error {
 	// prepare rewrites the shared nft table, so a running denyd is detected first.
 	if err := removeStaleSocket(controlSocket); err != nil {
@@ -75,6 +78,7 @@ func (d *Daemon) Run(ctx context.Context, controlSocket string) error {
 	}
 	cancel()
 	wg.Wait()
+	d.saveState(time.Now())
 	return err
 }
 
@@ -119,7 +123,7 @@ func (d *Daemon) maintain(ctx context.Context, now time.Time) {
 	if err := d.Refresh(ctx, now); err != nil {
 		d.log.Warn("refresh", "err", err)
 	}
-	if len(d.engine.Sweep(now)) > 0 {
+	if len(d.engine.Sweep(now)) > 0 || d.engine.HitsUnsaved() {
 		d.saveState(now)
 	}
 	for _, e := range d.requestProblems.Expire(now, problemQuiet) {

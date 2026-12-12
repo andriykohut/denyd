@@ -99,7 +99,7 @@ type ruleMatcher struct {
 	matcher *match.Matcher
 }
 
-// New builds a Daemon. Outside dry-run it restores the bans in
+// New builds a Daemon. Outside dry-run it restores the bans and hit counts in
 // <StateDir>/state.json; in dry-run it starts empty and never touches the file.
 // It fails when a rule's regular expression does not compile.
 func New(o Options) (*Daemon, error) {

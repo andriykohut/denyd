@@ -203,6 +203,45 @@ func TestStateRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRestoredHitsFollowChangedRules(t *testing.T) {
+	before := map[string]ban.Limits{
+		"ssh": {Hits: 5, Within: 10 * time.Minute, Ladder: []time.Duration{hour}},
+		"old": {Hits: 5, Within: 10 * time.Minute, Ladder: []time.Duration{hour}},
+	}
+	e := ban.NewEngine(before, forgetAfter, ban.State{}, t0)
+	last := t0.Add(10 * time.Minute)
+	hitTimes(e, "ssh", ip, t0, t0.Add(time.Minute), t0.Add(9*time.Minute), last)
+	hitTimes(e, "old", ip, last)
+
+	// rules lowers ssh to 3 hits and has no rule "old".
+	now := last.Add(90 * time.Second)
+	restored := ban.NewEngine(rules, forgetAfter, e.State(last), now)
+
+	if hits := restored.State(now).Hits; len(hits) != 1 || hits[0].Rule != "ssh" {
+		t.Errorf("restored hits = %+v, want those of ssh only", hits)
+	}
+	if _, banned := restored.Hit("ssh", ip, now); !banned {
+		t.Error("not banned by the third hit within 10m after hits was lowered to 3")
+	}
+}
+
+func TestHitsUnsaved(t *testing.T) {
+	e := newEngine()
+	if e.HitsUnsaved() {
+		t.Error("a new engine has unsaved hits")
+	}
+	e.Hit("ssh", ip, t0)
+	if !e.HitsUnsaved() {
+		t.Error("a counted hit is not reported as unsaved")
+	}
+	sshBan(t, e, netip.MustParseAddr("198.51.100.7"), t0)
+	e.State(t0)
+	e.Hit("ssh", netip.MustParseAddr("198.51.100.7"), t0)
+	if e.HitsUnsaved() {
+		t.Error("a hit from a banned address, which does not count, is reported as unsaved")
+	}
+}
+
 func TestLoadStateMissingFile(t *testing.T) {
 	st, err := ban.LoadState(filepath.Join(t.TempDir(), "missing.json"))
 	if err != nil {

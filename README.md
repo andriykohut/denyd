@@ -3,11 +3,11 @@
 denyd follows log files and the systemd journal and bans the addresses your
 rules match, by adding them to nftables sets. Each rule sets how many matches
 within what time lead to a ban, and a ladder of ban lengths for repeat
-offenders. Bans survive restarts. denyd can also drop whole countries, using
-DB-IP's free country data, and the networks in published blocklists such as
-Spamhaus DROP. For sites behind a CDN, where the firewall sees only the CDN's
-addresses, Caddy or nginx asks denyd about each request and turns banned
-visitors away.
+offenders. Bans and hit counts survive restarts. denyd can also drop whole
+countries, using DB-IP's free country data, and the networks in published
+blocklists such as Spamhaus DROP. For sites behind a CDN, where the firewall
+sees only the CDN's addresses, Caddy or nginx asks denyd about each request and
+turns banned visitors away.
 
 denyd needs Linux with nftables 1.0 or newer and the `nft` command, and runs as
 root. Rules on the journal also need `journalctl`. Everything denyd does is set

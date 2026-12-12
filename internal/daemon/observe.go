@@ -229,7 +229,7 @@ func (d *Daemon) view(b ban.Ban) BanView {
 	return BanView{IP: ip, Country: country, Rule: b.Rule, Since: b.Since, Expires: b.Expires, Step: b.Step}
 }
 
-// saveState writes the bans and ban history to the state file, except in
+// saveState writes the bans, ban history and hit counts to the state file, except in
 // dry-run. A failure opens the problem "state", which the next successful save
 // closes; the bans stay in force until the daemon restarts.
 func (d *Daemon) saveState(now time.Time) {
@@ -239,7 +239,7 @@ func (d *Daemon) saveState(now time.Time) {
 	d.saveMu.Lock()
 	defer d.saveMu.Unlock()
 	if err := ban.SaveState(filepath.Join(d.stateDir, stateFile), d.engine.State(now)); err != nil {
-		d.openProblem(&d.problems, "state", fmt.Sprintf("save state: %v; bans will not survive a restart", err), now)
+		d.openProblem(&d.problems, "state", fmt.Sprintf("save state: %v; bans and hit counts will not survive a restart", err), now)
 		return
 	}
 	d.closeProblem(&d.problems, "state", now)

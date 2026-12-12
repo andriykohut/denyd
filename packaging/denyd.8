@@ -712,9 +712,14 @@ The number of address ranges loaded from a list, labelled
 .It Pa /etc/denyd/denyd.toml
 The configuration.
 .It Pa /var/lib/denyd/state.json
-The bans in force and the ban history, replaced after every change, with mode
-0600.
-A failure to write it is reported as a problem, because the bans made since
+The bans in force, the ban history and the hits that have not led to a ban,
+with mode 0600.
+It is replaced after every ban and unban, once a minute when more hits have
+counted, and when the daemon stops.
+Hits therefore still count after a restart, as long as they fall within the
+rule's
+.Va within .
+A failure to write it is reported as a problem, because the bans and hits since
 would not survive a restart.
 .It Pa /var/lib/denyd/
 Downloaded data: the country file
