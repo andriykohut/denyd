@@ -170,6 +170,31 @@ func TestBanSurvivesRestart(t *testing.T) {
 	}
 }
 
+func TestHitCountSurvivesRestart(t *testing.T) {
+	stateDir := t.TempDir()
+	d, _ := refreshedIn(t, stateDir, false, nil)
+	d.Observe("journald", sshLine("198.51.100.9"), now)
+
+	// Run looks for the nft command, which the machine may not have.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "nft"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	if err := d.Run(ctx, filepath.Join(stateDir, "c.sock")); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted, _ := refreshedIn(t, stateDir, false, nil)
+	later := now.Add(time.Second)
+	restarted.Observe("journald", sshLine("198.51.100.9"), later)
+	if bans := restarted.Bans(later); len(bans) != 1 || bans[0].IP != "198.51.100.9" {
+		t.Errorf("Bans = %+v, want 198.51.100.9 banned by one hit before the restart and one after", bans)
+	}
+}
+
 func TestGuardedAddressesNeverBanned(t *testing.T) {
 	d, scripts := refreshed(t, false)
 

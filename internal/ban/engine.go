@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,10 +46,12 @@ type Engine struct {
 	windows map[windowKey][]time.Time // the latest hits, oldest first, at most Limits.Hits
 	bans    map[netip.Prefix]Ban
 	history map[netip.Prefix]Record
+
+	hitsUnsaved atomic.Bool // cleared under a read lock, so State does not hold up Banned
 }
 
-// NewEngine restores st, dropping bans that have expired and history that has
-// been forgotten by now.
+// NewEngine restores st, dropping what has expired by now: bans, forgotten
+// history, and hits that are too old to count or belong to no rule in rules.
 func NewEngine(rules map[string]Limits, forgetAfter time.Duration, st State, now time.Time) *Engine {
 	e := &Engine{
 		rules:       rules,
@@ -62,6 +65,9 @@ func NewEngine(rules map[string]Limits, forgetAfter time.Duration, st State, now
 	}
 	for _, r := range st.History {
 		e.history[r.Key] = r
+	}
+	for _, w := range st.Hits {
+		e.windows[windowKey{w.Rule, w.Key}] = w.Times
 	}
 	e.Sweep(now)
 	return e
@@ -78,11 +84,13 @@ func (e *Engine) Hit(rule string, ip netip.Addr, now time.Time) (Ban, bool) {
 	if e.activeBan(key, now) {
 		return Ban{}, false
 	}
+	e.hitsUnsaved.Store(true)
 	limits := e.rules[rule]
 	wk := windowKey{rule, key}
 	window := append(e.windows[wk], now)
-	if len(window) > limits.Hits {
-		window = window[1:]
+	// A restored window can be several hits over a limit that was lowered.
+	if extra := len(window) - limits.Hits; extra > 0 {
+		window = window[extra:]
 	}
 	if len(window) < limits.Hits || now.Sub(window[0]) > limits.Within {
 		e.windows[wk] = window
@@ -171,12 +179,17 @@ func (e *Engine) Sweep(now time.Time) []Ban {
 	return expired
 }
 
-// State returns what to persist at now: the active bans and the history that
-// has not been forgotten.
+// HitsUnsaved reports whether a hit has counted since the last call to State.
+func (e *Engine) HitsUnsaved() bool { return e.hitsUnsaved.Load() }
+
+// State returns what to persist at now: the active bans, the history that has
+// not been forgotten and the hits that have not led to a ban. The caller is
+// expected to save it, so HitsUnsaved is false until the next hit counts.
 func (e *Engine) State(now time.Time) State {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
+	e.hitsUnsaved.Store(false)
 	st := State{Version: 1, Bans: e.active(now)}
 	for _, rec := range e.history {
 		if !e.forgotten(rec, now) {
@@ -184,6 +197,12 @@ func (e *Engine) State(now time.Time) State {
 		}
 	}
 	slices.SortFunc(st.History, func(a, b Record) int { return a.Key.Addr().Compare(b.Key.Addr()) })
+	for wk, window := range e.windows {
+		st.Hits = append(st.Hits, Window{Key: wk.key, Rule: wk.rule, Times: slices.Clone(window)})
+	}
+	slices.SortFunc(st.Hits, func(a, b Window) int {
+		return cmp.Or(a.Key.Addr().Compare(b.Key.Addr()), cmp.Compare(a.Rule, b.Rule))
+	})
 	return st
 }
 

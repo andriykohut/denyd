@@ -25,10 +25,19 @@ type Record struct {
 	LastEnd time.Time    `json:"last_end"`
 }
 
+// Window is the hits from a key that count toward its next ban by a rule,
+// oldest first.
+type Window struct {
+	Key   netip.Prefix `json:"key"`
+	Rule  string       `json:"rule"`
+	Times []time.Time  `json:"times"`
+}
+
 type State struct {
 	Version int      `json:"version"`
 	Bans    []Ban    `json:"bans"`
 	History []Record `json:"history"`
+	Hits    []Window `json:"hits"`
 }
 
 // LoadState reads the state file. A missing file gives an empty State and no error.
