@@ -16,11 +16,26 @@ and takes commands on a root-only socket, `/run/denyd/control.sock`.
 
 ## Install
 
-Download the package for your architecture from the
-[releases page](https://github.com/andriykohut/denyd/releases) and install it:
+On Debian and Ubuntu, add the apt repository:
 
-    sudo apt install ./denyd_*_linux_amd64.deb    # Debian, Ubuntu
-    sudo dnf install ./denyd_*_linux_amd64.rpm    # RHEL, Alma, Rocky, Fedora
+    sudo curl -fsSLo /etc/apt/keyrings/denyd.gpg https://andriykohut.github.io/denyd/denyd.gpg
+    echo 'deb [signed-by=/etc/apt/keyrings/denyd.gpg] https://andriykohut.github.io/denyd/deb stable main' | sudo tee /etc/apt/sources.list.d/denyd.list
+    sudo apt update
+    sudo apt install denyd
+
+On Fedora, RHEL, Alma and Rocky, add the dnf repository:
+
+    sudo curl -fsSLo /etc/yum.repos.d/denyd.repo https://andriykohut.github.io/denyd/denyd.repo
+    sudo dnf install denyd
+
+dnf asks you to accept the signing key. Its fingerprint is:
+
+    8369 89A9 FA55 A23E 68C8  286C 03C3 707F 1D83 7875
+
+New versions then arrive with `apt upgrade` and `dnf upgrade`. You can also
+download a package from the
+[releases page](https://github.com/andriykohut/denyd/releases) and install it
+with `sudo apt install ./FILE.deb` or `sudo dnf install ./FILE.rpm`.
 
 The package installs `/usr/bin/denyd`, the unit `denyd.service`, the config
 `/etc/denyd/denyd.toml` (mode 0600, kept on upgrade if you edited it), and the
