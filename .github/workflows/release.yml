@@ -36,14 +36,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    concurrency:
-      group: pages
-      cancel-in-progress: false
+    environment: github-pages
+    outputs:
+      artifact: github-pages-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq apt-utils createrepo-c rpm
@@ -63,8 +58,29 @@ jobs:
           packaging/repo.sh packages site
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      # deploy-pages refuses a run that holds two artifacts of one name, so each
+      # attempt names its own.
       - uses: actions/upload-pages-artifact@v5
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: site
+
+  # A separate job, because deploy-pages can miss an artifact uploaded moments
+  # before it: https://github.com/actions/deploy-pages/issues/451
+  deploy:
+    needs: repositories
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
       - uses: actions/deploy-pages@v5
         id: deploy
+        with:
+          artifact_name: ${{ needs.repositories.outputs.artifact }}

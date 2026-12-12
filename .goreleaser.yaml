@@ -54,3 +54,7 @@ nfpms:
     rpm:
       signature:
         key_file: "{{ .Env.SIGNING_KEY_FILE }}"
+
+# Marks tags such as v1.0.0-rc1 as pre-releases, which the package repositories leave out.
+release:
+  prerelease: auto
