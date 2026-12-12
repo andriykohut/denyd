@@ -49,4 +49,5 @@ nfpms:
       - dst: /var/lib/denyd
         type: dir
     scripts:
+      postinstall: packaging/postinstall.sh
       postremove: packaging/postremove.sh

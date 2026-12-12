@@ -27,8 +27,8 @@ The package installs `/usr/bin/denyd`, the unit `denyd.service`, the config
 example config and sample logs under `/usr/share/doc/denyd/examples/`. It does
 not enable or start the service.
 
-After an upgrade, run `sudo systemctl restart denyd`. Removing the package
-stops denyd and deletes its nftables table.
+An upgrade restarts denyd if it is running. Removing the package stops denyd
+and deletes its nftables table.
 
 ## Configure
 
