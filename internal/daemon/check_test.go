@@ -71,7 +71,11 @@ func newDaemon(t *testing.T, dryRun bool, runNft func(script string) error, logg
 func newDaemonIn(t *testing.T, stateDir string, dryRun bool, runNft func(script string) error, logger *slog.Logger) *daemon.Daemon {
 	t.Helper()
 	writeCountryFile(t, countryFile(stateDir, now), dbipRows)
-	bodies := map[string]string{"/block": "192.0.2.0/25\n", "/never": "192.0.2.128/25\n"}
+	bodies := map[string]string{
+		"/block":  "192.0.2.0/25\n203.0.113.64/26\n",
+		"/block2": "203.0.113.64/27\n",
+		"/never":  "192.0.2.128/25\n",
+	}
 	lists := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, bodies[r.URL.Path])
 	}))
@@ -84,6 +88,9 @@ addresses = ["198.51.100.10"]
 block = ["XX"]
 [[blocklist]]
 url = "%[2]s/block"
+every = "1h"
+[[blocklist]]
+url = "%[2]s/block2"
 every = "1h"
 [[never_block]]
 url = "%[2]s/never"

@@ -61,6 +61,11 @@ func listSources(lists []config.List) []*source {
 	return sources
 }
 
+type listTable struct {
+	url   string
+	table *netlist.Table
+}
+
 func rangesOf(sources []*source) []netlist.Range {
 	var all []netlist.Range
 	for _, s := range sources {
@@ -73,7 +78,7 @@ func rangesOf(sources []*source) []netlist.Range {
 // never modified; a nil table matches nothing.
 type snapshot struct {
 	countries  *netlist.Table
-	blocklist  *netlist.Table
+	blocklists []listTable
 	neverBlock *netlist.Table
 	allow      *netlist.Table
 	own        *netlist.Table
@@ -288,10 +293,15 @@ func (d *Daemon) refreshOwn() (bool, error) {
 }
 
 func (d *Daemon) rebuildBlock(next *snapshot, now time.Time) error {
-	blocklists := netlist.StripReserved(netlist.Merge(rangesOf(d.blocklists)))
+	blocked := slices.Clone(d.blockedCountries)
 	next.countries = d.countries
-	next.blocklist = netlist.NewTable(blocklists)
-	err := d.replaceSet("block", slices.Concat(d.blockedCountries, blocklists), now)
+	next.blocklists = make([]listTable, len(d.blocklists))
+	for i, s := range d.blocklists {
+		ranges := netlist.StripReserved(netlist.Merge(s.ranges))
+		next.blocklists[i] = listTable{url: s.name, table: netlist.NewTable(ranges)}
+		blocked = append(blocked, ranges...)
+	}
+	err := d.replaceSet("block", blocked, now)
 	d.blockPushFailed = err != nil
 	return err
 }
@@ -363,11 +373,66 @@ func (d *Daemon) verdict(ip netip.Addr, now time.Time) Verdict {
 // listed returns "country:<CC>" when ip is in a blocked country, "blocklist"
 // when a blocklist holds it, and "" otherwise.
 func (d *Daemon) listed(s *snapshot, ip netip.Addr) string {
-	if country, ok := tableLookup(s.countries, ip); ok && slices.Contains(d.cfg.Countries.Block, country) {
+	if country := d.blockedCountry(s, ip); country != "" {
 		return "country:" + country
 	}
-	if _, ok := tableLookup(s.blocklist, ip); ok {
+	if len(s.blocklistsWith(ip)) > 0 {
 		return "blocklist"
 	}
 	return ""
+}
+
+// blockedCountry returns the country of ip when that country is blocked, and ""
+// otherwise.
+func (d *Daemon) blockedCountry(s *snapshot, ip netip.Addr) string {
+	if country, ok := tableLookup(s.countries, ip); ok && slices.Contains(d.cfg.Countries.Block, country) {
+		return country
+	}
+	return ""
+}
+
+// blocklistsWith returns the URLs of the blocklists that hold ip.
+func (s *snapshot) blocklistsWith(ip netip.Addr) []string {
+	var urls []string
+	for _, l := range s.blocklists {
+		if _, ok := l.table.Lookup(ip); ok {
+			urls = append(urls, l.url)
+		}
+	}
+	return urls
+}
+
+// WhyView is everything that decides whether denyd lets IP through. Any of Ban,
+// Country and Blocklists blocks it, unless Exempt is set, which overrides them
+// all, or DryRun, in which nothing is enforced.
+type WhyView struct {
+	IP string `json:"ip"`
+	// Exempt is "allowlist", "own" for one of the server's own addresses,
+	// "never-block", "reserved", or "" when IP is not exempt.
+	Exempt string `json:"exempt"`
+	// Ban is nil when there is none. An IPv6 ban covers a /64, so another
+	// address may have caused it.
+	Ban        *BanView `json:"ban"`
+	Country    string   `json:"country"`    // only when it is blocked
+	Blocklists []string `json:"blocklists"` // the URLs of those that hold IP
+	DryRun     bool     `json:"dry_run"`
+}
+
+// Why looks up everything that decides whether ip may connect. Unlike Decide it
+// changes nothing and reports no problem.
+func (d *Daemon) Why(ip netip.Addr, now time.Time) WhyView {
+	ip = ip.Unmap().WithZone("")
+	s := d.snap.Load()
+	w := WhyView{
+		IP:         ip.String(),
+		Exempt:     s.exemption(ip),
+		Country:    d.blockedCountry(s, ip),
+		Blocklists: s.blocklistsWith(ip),
+		DryRun:     d.cfg.DryRun,
+	}
+	if b, ok := d.activeBan(ip, now); ok {
+		v := d.view(b)
+		w.Ban = &v
+	}
+	return w
 }

@@ -1,12 +1,15 @@
 package daemon_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +17,10 @@ import (
 	"github.com/andriykohut/denyd/internal/daemon"
 )
 
-func TestControlSocket(t *testing.T) {
-	d, _ := refreshed(t, false)
+// serveControl serves d's control socket until the test ends. It returns the
+// socket's path and a function that sends a request there.
+func serveControl(t *testing.T, d *daemon.Daemon) (string, func(daemon.Request) daemon.Response) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "c.sock")
 	go func() {
 		if err := d.ServeControl(t.Context(), path); err != nil {
@@ -23,7 +28,7 @@ func TestControlSocket(t *testing.T) {
 		}
 	}()
 	// The first call may come before the daemon is listening.
-	call := func(req daemon.Request) daemon.Response {
+	return path, func(req daemon.Request) daemon.Response {
 		t.Helper()
 		var err error
 		for range 100 {
@@ -36,6 +41,11 @@ func TestControlSocket(t *testing.T) {
 		t.Fatalf("no answer on %s: %v", path, err)
 		return daemon.Response{}
 	}
+}
+
+func TestControlSocket(t *testing.T) {
+	d, _ := refreshed(t, false)
+	path, call := serveControl(t, d)
 
 	if resp := call(daemon.Request{Cmd: "ban", IP: "198.51.100.11", For: "1d"}); !resp.OK {
 		t.Fatalf("ban = %+v, want OK", resp)
@@ -89,6 +99,77 @@ func TestControlSocket(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Errorf("socket mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestWhy(t *testing.T) {
+	var logs bytes.Buffer
+	d, _ := refreshedIn(t, t.TempDir(), false, slog.New(slog.NewTextHandler(&logs, nil)))
+	_, call := serveControl(t, d)
+	bannedBySSH(d, "198.51.100.9")
+	bannedBySSH(d, "2001:db8:1:2::5")
+	if resp := call(daemon.Request{Cmd: "ban", IP: "203.0.113.70"}); !resp.OK {
+		t.Fatalf("ban = %+v, want OK", resp)
+	}
+
+	tests := []struct {
+		name, ip   string
+		exempt     string
+		banned     string // the banned range
+		rule       string
+		country    string
+		blocklists []string
+	}{
+		{name: "nothing blocks it", ip: "198.51.100.11"},
+		{name: "banned", ip: "198.51.100.9", banned: "198.51.100.9", rule: "ssh"},
+		{name: "banned, as an IPv4-mapped address", ip: "::ffff:198.51.100.9", banned: "198.51.100.9", rule: "ssh"},
+		{name: "banned with a neighbour in its /64", ip: "2001:db8:1:2::9", banned: "2001:db8:1:2::/64", rule: "ssh"},
+		{name: "in a blocked country", ip: "203.0.113.9", country: "XX"},
+		{name: "on one of the blocklists", ip: "192.0.2.5", blocklists: []string{"block"}},
+		{name: "every reason at once", ip: "203.0.113.70", banned: "203.0.113.70", rule: "manual", country: "XX", blocklists: []string{"block", "block2"}},
+		{name: "allowlisted", ip: "198.51.100.10", exempt: "allowlist"},
+		{name: "never-block", ip: "192.0.2.200", exempt: "never-block"},
+		{name: "reserved", ip: "10.1.2.3", exempt: "reserved"},
+		{name: "the server's own, in a blocked country", ip: "203.0.113.20", exempt: "own", country: "XX"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := call(daemon.Request{Cmd: "why", IP: tt.ip})
+			if !resp.OK {
+				t.Fatalf("why %s = %+v, want OK", tt.ip, resp)
+			}
+			got := resp.Why
+			var b daemon.BanView
+			if got.Ban != nil {
+				b = *got.Ban
+			}
+			var blocklists []string
+			for _, url := range got.Blocklists {
+				blocklists = append(blocklists, filepath.Base(url))
+			}
+			if got.Exempt != tt.exempt || b.IP != tt.banned || b.Rule != tt.rule || got.Country != tt.country || !slices.Equal(blocklists, tt.blocklists) || got.DryRun {
+				t.Errorf("why %s = %+v with ban %+v, want %+v", tt.ip, got, b, tt)
+			}
+			if tt.rule == "ssh" && (b.Step != 1 || b.Expires.Sub(b.Since) != time.Hour) {
+				t.Errorf("why %s gave the ban %+v, want step 1 for an hour", tt.ip, b)
+			}
+		})
+	}
+	if strings.Contains(logs.String(), "Problem:") {
+		t.Errorf("a lookup opened a problem: %s", logs.String())
+	}
+
+	if resp := call(daemon.Request{Cmd: "why", IP: "198.51.100.0/24"}); resp.OK || !strings.Contains(resp.Error, "give an IPv4 or IPv6 address") {
+		t.Errorf("why of a prefix = %+v, want a refusal", resp)
+	}
+}
+
+func TestWhyInDryRun(t *testing.T) {
+	d, _ := refreshed(t, true)
+	_, call := serveControl(t, d)
+	resp := call(daemon.Request{Cmd: "why", IP: "203.0.113.9"})
+	if !resp.OK || !resp.Why.DryRun || resp.Why.Country != "XX" {
+		t.Errorf("why in dry-run = %+v, want blocked country XX marked as dry-run", resp)
 	}
 }
 

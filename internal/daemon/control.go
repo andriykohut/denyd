@@ -19,9 +19,10 @@ const (
 	controlMode    = 0o600
 )
 
-// Request is a command for the control socket. Cmd is "ban", "unban" or "bans".
-// IP is an address, or an IPv6 /64 as "bans" lists it. For is a positive ban
-// length in the config's duration syntax ("1d"), empty for a permanent ban.
+// Request is a command for the control socket. Cmd is "ban", "unban", "bans" or
+// "why". IP is an address, or except for "why" an IPv6 /64 as "bans" lists it.
+// For is a positive ban length in the config's duration syntax ("1d"), empty for
+// a permanent ban.
 type Request struct {
 	Cmd string `json:"cmd"`
 	IP  string `json:"ip"`
@@ -30,10 +31,12 @@ type Request struct {
 
 // Response answers a Request. A refused command has OK false and says why in
 // Error. Bans lists the bans in force for "bans" and holds the new ban for "ban".
+// Why answers "why".
 type Response struct {
 	OK    bool      `json:"ok"`
 	Error string    `json:"error"`
 	Bans  []BanView `json:"bans"`
+	Why   WhyView   `json:"why"`
 }
 
 // ServeControl serves the control socket at path until ctx is done. It replaces
@@ -74,11 +77,11 @@ func (d *Daemon) handleControl(conn net.Conn) {
 		// Nobody to answer: another denyd checking whether this one runs sends nothing.
 		return
 	}
-	var bans []BanView
+	var resp Response
 	if err == nil {
-		bans, err = d.control(req, time.Now())
+		resp, err = d.control(req, time.Now())
 	}
-	resp := Response{OK: err == nil, Bans: bans}
+	resp.OK = err == nil
 	if err != nil {
 		resp.Error = err.Error()
 	}
@@ -87,16 +90,24 @@ func (d *Daemon) handleControl(conn net.Conn) {
 	}
 }
 
-func (d *Daemon) control(req Request, now time.Time) ([]BanView, error) {
+func (d *Daemon) control(req Request, now time.Time) (Response, error) {
 	switch req.Cmd {
 	case "bans":
-		return d.Bans(now), nil
+		return Response{Bans: d.Bans(now)}, nil
 	case "ban":
-		return d.controlBan(req, now)
+		bans, err := d.controlBan(req, now)
+		return Response{Bans: bans}, err
 	case "unban":
-		return d.controlUnban(req, now)
+		bans, err := d.controlUnban(req, now)
+		return Response{Bans: bans}, err
+	case "why":
+		ip, err := netip.ParseAddr(req.IP)
+		if err != nil {
+			return Response{}, fmt.Errorf("%s: give an IPv4 or IPv6 address", req.IP)
+		}
+		return Response{Why: d.Why(ip, now)}, nil
 	}
-	return nil, fmt.Errorf("unknown command %q", req.Cmd)
+	return Response{}, fmt.Errorf("unknown command %q", req.Cmd)
 }
 
 func (d *Daemon) controlBan(req Request, now time.Time) ([]BanView, error) {

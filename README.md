@@ -263,13 +263,14 @@ usage: denyd <command> [arguments]
   ban <ip> [-for 1d]      ban an address, for good unless -for is given
   unban <ip>              lift a ban
   bans                    list the bans in force
+  why <ip>                say whether an address is blocked, and why
   test [-config file] <rule> <file|->
                           show what a rule matches in a log, - for stdin
 ```
 
-`ban`, `unban` and `bans` talk to the running daemon and need root. `ban` and
-`unban` take an address, or an IPv6 /64 as `bans` lists it. `ban` replaces any
-ban in force on the address and refuses allowlisted, never-block and private
+`ban`, `unban`, `bans` and `why` talk to the running daemon and need root. `ban`
+and `unban` take an address, or an IPv6 /64 as `bans` lists it. `ban` replaces
+any ban in force on the address and refuses allowlisted, never-block and private
 or reserved addresses and the server's own. `unban` also forgets the address's
 ban history, so its next ban starts at the first step of the ladder.
 
@@ -282,8 +283,19 @@ ban history, so its next ban starts at the first step of the ladder.
 `bans` writes the table to stdout and the DB-IP credit line to stderr. `STEP`
 is the ladder step, 0 for a ban made with `denyd ban`.
 
+    $ sudo denyd why 203.0.113.9
+    203.0.113.9 is blocked:
+      banned by ssh-failed-login since 2026-12-12 09:14:13 until 2026-12-13 09:14:13 (step 2)
+      on blocklist https://www.spamhaus.org/drop/drop_v4.json
+
+`why` lists every reason, because lifting a ban does not let an address in while
+a blocked country or a blocklist still keeps it out. For an address that is
+never blocked, such as an allowlisted one, it says so and lists the reasons that
+this overrides. In dry-run it says that the address would be blocked.
+
 Exit status: 0 on success, 1 on an error, 2 on a usage error. `denyd test`
-also exits 1 when no line matches.
+also exits 1 when no line matches. `denyd why` exits 0 whether or not the
+address is blocked.
 
 ## Metrics and bans over HTTP
 
