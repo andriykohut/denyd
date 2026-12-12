@@ -38,10 +38,12 @@ can write to it. Changes take effect when denyd restarts.
 
 Full reference: `man denyd`.
 
-- `dry_run = true`: enforce nothing. denyd logs the bans it would make, and
-  `/check` lets every visitor through, counting those it would have turned
-  away in `denyd_checks_total{result="would_deny"}`. The installed config
-  starts in dry-run.
+- `dry_run = true`: enforce nothing. At start denyd deletes its nftables
+  table, if an earlier run left one, and from then on never runs `nft`. It
+  logs the bans it would make, and `/check` lets every visitor through,
+  counting those it would have turned away in
+  `denyd_checks_total{result="would_deny"}`. The installed config starts in
+  dry-run.
 - `forget_after`: how long an address must go without a ban before its next
   ban starts again at the first step of the ladder. Default `30d`.
 - `[http] listen`: where `/check`, `/bans` and `/metrics` are served. Default
@@ -55,7 +57,9 @@ Full reference: `man denyd`.
   hourly, and the last good copy stays in use when a download fails. The
   example lists Spamhaus DROP and FireHOL level 1.
 - `[countries] block`: two-letter country codes to drop. denyd downloads
-  DB-IP's monthly country file into `/var/lib/denyd`.
+  DB-IP's monthly country file into `/var/lib/denyd`. Country and blocklist
+  drops apply to all traffic from those addresses, including replies to
+  connections the server itself opens.
 - `[notify]`: a `url` that gets a POST when a rule with `notify = true` bans
   an address and when a problem starts or clears, such as a list that keeps
   failing to download or a failed `nft` command. At most one POST goes out per
@@ -127,7 +131,7 @@ The snippets below run on the same host as denyd, which listens on its default
 denyd is not running, or connecting to it or its answer takes more than a
 second, requests go through unchecked. Firewall bans stay in force while denyd
 is down. `listen` also takes `unix:/path/to/socket`; the socket is created with
-mode 0660.
+mode 0666, so any local user can connect to it, as to the TCP port.
 
 ### The visitor's address
 

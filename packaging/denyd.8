@@ -33,6 +33,8 @@ table of its own,
 .Li inet denyd ,
 which drops their packets before connection tracking and leaves the rest of
 the firewall alone.
+Country and blocklist drops apply to all traffic from those addresses,
+including replies to connections the host itself opens.
 A site behind a CDN, where the firewall sees only the CDN's addresses, gets
 the same decisions through its reverse proxy, which asks
 .Nm
@@ -52,6 +54,24 @@ lets a request through when
 cannot be reached.
 The nftables table stays in place when the daemon stops, so bans already made
 remain in force.
+.Pp
+When something needs the administrator's attention, such as a list that keeps
+failing to download or an
+.Xr nft 8
+command that fails,
+.Nm
+reports a problem twice, however often it recurs in between: when it starts,
+with a warning in the log that begins
+.Dq Problem: ,
+and when it clears, with a line that begins
+.Dq Resolved: .
+Both are also posted to the
+.Li \&[notify]
+webhook when one is set.
+A problem seen in requests, such as a
+.Li /check
+request without a usable header, clears after an hour in which it does not
+recur.
 .Sh COMMANDS
 Flags may come before, between or after a command's arguments.
 .Cm ban ,
@@ -78,13 +98,18 @@ by default
 Unless
 .Va dry_run
 is set, it creates its nftables table and restores the bans in
-.Pa /var/lib/denyd/state.json .
+.Pa /var/lib/denyd/state.json ;
+in dry-run it deletes the table instead, if an earlier run left one.
 It loads the country file and the address lists, and only then opens the HTTP
 listener and the control socket and starts following logs.
 A failure to push the restored bans to nftables or to download a list is
 logged and does not stop start-up.
-A state file that cannot be read does.
+A state file that cannot be read does, and so does another daemon answering on
+the control socket.
 Log messages go to standard error.
+When systemd connects standard error to the journal, which it signals with
+.Ev JOURNAL_STREAM ,
+the messages leave out the time, which the journal records.
 .It Cm ban Oo Fl for Ar duration Oc Ar address
 Ban
 .Ar address
@@ -120,6 +145,9 @@ which takes the same forms as for
 It also clears the address's ban history, so that its next ban by a rule
 starts at the first of the rule's ban lengths.
 It is an error if the address is not banned.
+If
+.Xr nft 8
+rejects the change, the ban stays in force and the command reports the error.
 .It Cm bans
 Print the bans in force, oldest first, as a table with a header row and one
 row per ban.
@@ -226,7 +254,8 @@ Days and weeks cannot be combined with other units, so write
 rather than
 .Li 1d12h .
 A number without a unit is an error, except
-.Li 0 .
+.Li 0 ,
+and so is a negative duration.
 .Sh CONFIGURATION
 The configuration is a TOML file, by default
 .Pa /etc/denyd/denyd.toml .
@@ -249,9 +278,11 @@ Default
 .Li false .
 When true,
 .Nm
-enforces nothing: it never runs
-.Xr nft 8 ,
-and it neither reads nor writes
+enforces nothing.
+At start it deletes its nftables table, if an earlier run left one, and from
+then on it never runs
+.Xr nft 8 .
+It neither reads nor writes
 .Pa state.json .
 It starts with no bans.
 A ban that a rule or the
@@ -289,8 +320,10 @@ are served: either
 for TCP, or
 .Li unix\&: Ns Ar /absolute/path
 for a Unix socket.
-A socket is created with mode 0660, and a socket left by an earlier run is
-replaced.
+A socket is created with mode 0666, so that any local user can connect, as
+to a loopback port; the endpoints change nothing.
+A socket left by an earlier run is replaced, but not one that a running daemon
+answers on.
 .El
 .Ss [allow]\&
 Addresses that are never banned and never blocked.
@@ -299,7 +332,8 @@ Addresses that are never banned and never blocked.
 IP addresses and CIDR prefixes.
 .It Va hostnames Pq Em array of strings
 Host names, looked up every 5 minutes.
-A name that fails to resolve keeps the addresses it last resolved to.
+A name that fails to resolve keeps the addresses it last resolved to, and one
+that has not resolved yet is looked up every minute until it does.
 .El
 .Ss [countries]\&
 .Bl -tag -width Ds
@@ -311,6 +345,9 @@ Countries come from DB-IP's free country file, which
 .Nm
 downloads whether or not any country is blocked, since it also supplies the
 country shown for a ban.
+A new month's file with fewer than half the ranges of the file in use is
+refused and downloaded again the next day, and the file in use stays.
+The third failure in a row is reported as a problem.
 .El
 .Ss [[never_block]]\&
 A table that may be repeated.
@@ -388,7 +425,11 @@ Bans made with the
 command are not sent.
 .Bl -tag -width Ds
 .It Va url Pq Em string
-The webhook's URL.
+The webhook's
+.Li http
+or
+.Li https
+URL.
 Nothing is sent when it is empty.
 .It Va headers Pq Em table of strings
 Headers added to the request, such as
@@ -410,20 +451,20 @@ and
 .Li {step}
 are replaced by the event's text, address, country code, rule name, ban
 length and ban step.
-When the body starts like JSON, that is with
-.Li \&[ ,
-or with
-.Li {
-followed by a double quote or
-.Li } ,
+When the body is a JSON object or array once each placeholder is replaced by
+.Li 0 ,
 the values are escaped as JSON strings.
+A body such as
+.Li \&[denyd] {message}
+is plain text.
 .El
 .Pp
 At most one POST goes out per minute.
-Events that arrive in between are sent together in the next one: its
+Events that arrive in between wait for the next one.
+A single waiting event is sent as it would have been at once.
+Several are sent together: the
 .Li {message}
-lists the first ten events and counts the rest, and the other placeholders
-are empty.
+lists the first ten and counts the rest, and the other placeholders are empty.
 A response other than 2xx is logged.
 .Ss [[rule]]\&
 A table that may be repeated, once for each rule.
@@ -490,7 +531,8 @@ For example,
 Required, at least 1.
 A ban follows when this many lines match one address within the time given by
 .Va within .
-Lines from a banned address do not count.
+Lines from a banned address do not count, nor do lines from an address that a
+blocked country or a blocklist already keeps out.
 An IPv6 address is counted and banned with its /64, and an IPv4-mapped IPv6
 address as the IPv4 address.
 An address that is allowlisted, never-block, or private or reserved is never
@@ -594,7 +636,7 @@ Time taken to answer
 .Li /check ,
 in buckets from 0.1 to 5 milliseconds.
 .It Li denyd_list_updated_timestamp_seconds Pq gauge
-The Unix time of a list's last successful download, or 0 if there has been
+The Unix time of a list's last successful refresh, or 0 if there has been
 none.
 Labelled
 .Li list ,
@@ -612,6 +654,8 @@ The configuration.
 .It Pa /var/lib/denyd/state.json
 The bans in force and the ban history, replaced after every change, with mode
 0600.
+A failure to write it is reported as a problem, because the bans made since
+would not survive a restart.
 .It Pa /var/lib/denyd/
 Downloaded data: the country file
 .Pa dbip-country-lite-YYYY-MM.csv.gz ,
