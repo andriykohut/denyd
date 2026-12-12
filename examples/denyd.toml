@@ -1,5 +1,9 @@
 # Example values: set your own log paths, allow addresses and hosts.
 
+# Log what would be banned and blocked, and enforce nothing. Set it to false
+# once the logs show what you expect.
+dry_run = true
+
 # How long an address goes without a new ban before denyd forgets its history and
 # starts its next ban at the first step of the ladder. The default is 30d.
 # forget_after = "30d"

@@ -1,0 +1,16 @@
+[Unit]
+Description=Ban IP addresses from logs with nftables
+Documentation=https://github.com/andriykohut/denyd
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/denyd run
+Restart=on-failure
+RuntimeDirectory=denyd
+StateDirectory=denyd
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

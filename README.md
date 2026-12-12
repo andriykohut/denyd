@@ -1,0 +1,297 @@
+# denyd
+
+denyd follows log files and the systemd journal and bans the addresses your
+rules match, by adding them to nftables sets. Each rule sets how many matches
+within what time lead to a ban, and a ladder of ban lengths for repeat
+offenders. Bans survive restarts. denyd can also drop whole countries, using
+DB-IP's free country data, and the networks in published blocklists such as
+Spamhaus DROP. For sites behind a CDN, where the firewall sees only the CDN's
+addresses, Caddy or nginx asks denyd about each request and turns banned
+visitors away.
+
+denyd needs Linux with nftables 1.0 or newer and the `nft` command, and runs as
+root. Rules on the journal also need `journalctl`. Everything denyd does is set
+in one file, `/etc/denyd/denyd.toml`. It keeps its state in `/var/lib/denyd`
+and takes commands on a root-only socket, `/run/denyd/control.sock`.
+
+## Install
+
+Download the package for your architecture from the
+[releases page](https://github.com/andriykohut/denyd/releases) and install it:
+
+    sudo apt install ./denyd_*_linux_amd64.deb    # Debian, Ubuntu
+    sudo dnf install ./denyd_*_linux_amd64.rpm    # RHEL, Alma, Rocky, Fedora
+
+The package installs `/usr/bin/denyd`, the unit `denyd.service`, the config
+`/etc/denyd/denyd.toml` (mode 0600, kept on upgrade if you edited it), and the
+example config and sample logs under `/usr/share/doc/denyd/examples/`. It does
+not enable or start the service.
+
+After an upgrade, run `sudo systemctl restart denyd`. Removing the package
+stops denyd and deletes its nftables table.
+
+## Configure
+
+The installed config is a copy of [`examples/denyd.toml`](examples/denyd.toml).
+denyd refuses to start if the file is not owned by root or if group or others
+can write to it. Changes take effect when denyd restarts.
+
+- `dry_run = true`: log what would be banned or blocked and enforce nothing;
+  `/check` lets every visitor through. The installed config starts in dry-run.
+- `forget_after`: how long an address must go without a ban before its next
+  ban starts again at the first step of the ladder. Default `30d`.
+- `[http] listen`: where `/check`, `/bans` and `/metrics` are served. Default
+  `127.0.0.1:9737`.
+- `[allow]`: `addresses` (addresses and CIDR ranges) and `hostnames` (looked up
+  every 5 minutes) that are never banned or blocked.
+- `[[never_block]]`: URLs of address lists that are never banned or dropped,
+  for a CDN's edge ranges. The example lists Cloudflare's.
+- `[[blocklist]]`: URLs of address lists to drop: one address or CIDR range per
+  line, or Spamhaus's JSON. Each is downloaded `every` 24h by default, at most
+  hourly, and the last good copy stays in use when a download fails. The
+  example lists Spamhaus DROP and FireHOL level 1.
+- `[countries] block`: two-letter country codes to drop. denyd downloads
+  DB-IP's monthly country file into `/var/lib/denyd`.
+- `[notify]`: a `url` that gets a POST when a rule with `notify = true` bans
+  an address and when a problem starts or clears, such as a list that keeps
+  failing to download or a failed `nft` command. At most one POST goes out per
+  minute; events in between are sent together in the next one. `headers` and
+  a `body` template are optional; the template can use `{message}`, `{ip}`,
+  `{country}`, `{rule}`, `{duration}` and `{step}`.
+- `[[rule]]`: turns log lines into bans.
+  - `source`: `"journald"`, or the absolute path of a log file. A file is
+    followed across rotation, and one that does not exist yet is read once it
+    appears.
+  - `regex` with a named group `ip`; or, for JSON lines, `ip`: the dotted path
+    of the field that holds the address, such as `request.client_ip`. A
+    journald rule matches its regex against `MESSAGE`.
+  - `unit`: for journald rules, the unit whose entries count, compared with
+    `_SYSTEMD_UNIT`.
+  - `when`: for journald rules and rules with `ip`, field conditions that must
+    all hold. A condition is a value, a list of values (any one of them), or
+    `{ regex = '...' }`.
+  - `hits` and `within`: this many matches from one address within this time
+    lead to a ban. IPv6 addresses are counted and banned per /64.
+  - `ban`: a ban length, or a list of lengths that repeat offenders step
+    through; the last one repeats. Lengths look like `90m`, `12h`, `1d`, `1w`.
+  - `notify`: send this rule's bans to `[notify]`.
+
+### Try a rule
+
+`denyd test` prints each line a rule matches after the address it blames, then
+the hits per address, marking those that reach the rule's `hits`. It ignores
+`within`. It exits 1 when no line matches.
+
+    $ sudo denyd test nginx-auth-failures /usr/share/doc/denyd/examples/testdata/nginx.log
+    203.0.113.9	203.0.113.9 - - [12/Dec/2026:09:14:01 +0000] "POST /login HTTP/1.1" 401 172 "-" "python-requests/2.31.0"
+    ...
+    203.0.113.9	203.0.113.9 - - [12/Dec/2026:09:14:13 +0000] "GET /admin HTTP/1.1" 403 146 "-" "python-requests/2.31.0"
+
+    203.0.113.9	11 hits	reaches threshold (10)
+    198.51.100.20	2 hits
+
+For a journald rule, pipe the journal in as JSON:
+
+    sudo journalctl -u ssh -o json | sudo denyd test ssh-failed-password -
+
+### Start in dry-run
+
+1. Edit `/etc/denyd/denyd.toml`, keeping `dry_run = true`.
+2. `sudo systemctl enable --now denyd`
+3. Watch `journalctl -u denyd -f`. A ban that would have happened is logged as
+   `msg=would-ban`.
+4. When the log shows what you expect, set `dry_run = false` and run
+   `sudo systemctl restart denyd`.
+
+## Reverse proxy
+
+The firewall sees the address that connects to the server. For a site behind a
+CDN that is the CDN's address, so firewall bans and country blocks never see
+its visitors. For such sites the reverse proxy asks denyd about each request:
+
+    GET /check
+    X-Denyd-IP: <visitor's address>
+
+denyd answers 200 to let the visitor through and 403 to turn them away. It
+believes the header only on a connection from loopback or its Unix socket, and
+only when the header holds exactly one address; otherwise it answers 200 and
+reports a problem. The proxy sets the header itself, replacing any value the
+visitor sent.
+
+The snippets below run on the same host as denyd, which listens on its default
+`127.0.0.1:9737`, in front of an app on `127.0.0.1:8080`. They fail open: when
+denyd is not running, or takes more than a second to answer, requests go
+through unchecked. Firewall bans stay in force while denyd is down. `listen`
+also takes `unix:/path/to/socket`; the socket is created with mode 0660.
+
+### The visitor's address
+
+When visitors reach the proxy through a CDN or a load balancer, the proxy must
+trust it to report the visitor's address. Otherwise the address the proxy
+passes to denyd, and writes to its access log, is the CDN's; if the CDN is in
+`[[never_block]]`, denyd warns about it. Replace `192.0.2.0/24` with the CDN's
+or load balancer's ranges.
+
+Caddy, in the global options block. Caddy's `{client_ip}` placeholder and the
+`request.client_ip` field of its JSON access log hold the visitor's address
+only with this setting:
+
+```caddy
+{
+	servers {
+		trusted_proxies static 192.0.2.0/24
+	}
+}
+```
+
+nginx, in the `http` or `server` block:
+
+```nginx
+set_real_ip_from 192.0.2.0/24;
+real_ip_header X-Forwarded-For;
+real_ip_recursive on;
+```
+
+### Caddy
+
+```caddy
+example.com {
+	route {
+		reverse_proxy 127.0.0.1:9737 {
+			method GET
+			rewrite /check
+			header_up X-Denyd-IP {client_ip}
+			transport http {
+				response_header_timeout 1s
+			}
+			@allowed status 2xx
+			handle_response @allowed {
+				vars denyd_checked yes
+			}
+		}
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	handle_errors {
+		@unchecked not vars denyd_checked yes
+		reverse_proxy @unchecked 127.0.0.1:8080
+	}
+}
+```
+
+The first `reverse_proxy` is the check. A 2xx from denyd marks the request and
+passes it on to the app; a 403 goes back to the visitor. When denyd cannot be
+reached the check fails with an error, and `handle_errors` sends the unmarked
+request to the app. When the app cannot be reached, the request is already
+marked, so the visitor gets Caddy's 502 and the request is not sent again. The
+app's own responses, errors included, pass through unchanged.
+
+### nginx
+
+```nginx
+server {
+    listen 80;
+    server_name example.com;
+
+    location / {
+        auth_request /denyd-check;
+        proxy_pass http://127.0.0.1:8080;
+    }
+
+    location = /denyd-check {
+        internal;
+        proxy_pass http://127.0.0.1:9737/check;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Denyd-IP $remote_addr;
+        proxy_read_timeout 1s;
+        error_page 502 503 504 = @denyd-down;
+    }
+
+    location @denyd-down {
+        return 204;
+    }
+}
+```
+
+`auth_request` lets the request through on a 2xx from denyd and answers 403
+when denyd does. Any other outcome would be a 500 for the visitor, so
+`error_page` turns a failure to reach denyd into a 204, which lets the request
+through. It applies to the check location only; the app's own errors reach the
+visitor unchanged. The nginx packages of Debian 12, Ubuntu 22.04 and AlmaLinux 9
+include the `auth_request` and `realip` modules.
+
+## Commands
+
+```
+usage: denyd <command> [arguments]
+
+  run [-config file]      run the daemon
+  ban <ip> [-for 1d]      ban an address, for good unless -for is given
+  unban <ip>              lift a ban
+  bans                    list the bans in force
+  test [-config file] <rule> <file|->
+                          show what a rule matches in a log, - for stdin
+```
+
+`ban`, `unban` and `bans` talk to the running daemon and need root. `ban` and
+`unban` take an address, or an IPv6 /64 as `bans` lists it. `ban` replaces any
+ban in force on the address and refuses allowlisted, never-block and private
+or reserved addresses. `unban` also forgets the address's ban history, so its
+next ban starts at the first step of the ladder.
+
+    $ sudo denyd bans
+    IP                 COUNTRY  RULE    STEP  EXPIRES
+    203.0.113.9        -        manual  0     never
+    2001:db8:1:2::/64  -        manual  0     2026-12-13 09:39:31
+    IP geolocation by DB-IP
+
+`bans` writes the table to stdout and the DB-IP credit line to stderr. `STEP`
+is the ladder step, 0 for a ban made with `denyd ban`.
+
+Exit status: 0 on success, 1 on an error, 2 on a usage error. `denyd test`
+also exits 1 when no line matches.
+
+## Metrics and bans over HTTP
+
+`GET /metrics` serves Prometheus metrics:
+
+| Metric | Type | Labels |
+|---|---|---|
+| `denyd_bans_total` | counter | `rule`, `country` |
+| `denyd_rule_hits_total` | counter | `rule` |
+| `denyd_active_bans` | gauge | |
+| `denyd_checks_total` | counter | `result`: `allow`, `deny`, `would_deny` |
+| `denyd_check_duration_seconds` | histogram | |
+| `denyd_list_updated_timestamp_seconds` | gauge | `list`: `countries` or the list's URL |
+| `denyd_list_entries` | gauge | `list` |
+
+`denyd_bans_total` counts bans made by rules; `would_deny` counts visitors
+dry-run let through.
+
+`GET /bans` lists the bans in force as JSON. `country` is empty when the
+address is not in the country data, and `expires` is left out of a permanent
+ban:
+
+```json
+[
+  {"ip": "203.0.113.9", "country": "", "rule": "manual", "since": "2026-12-12T09:39:31.485103844Z", "step": 0},
+  {"ip": "2001:db8:1:2::/64", "country": "", "rule": "manual", "since": "2026-12-12T09:39:31.563919219Z", "expires": "2026-12-13T09:39:31.563919219Z", "step": 0}
+]
+```
+
+Both are served on the `listen` address, which is local by default. To read
+them from elsewhere, put them behind the reverse proxy with authentication.
+
+## Credits
+
+- IP geolocation by DB-IP (<https://db-ip.com>), licensed under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- Spamhaus DROP is provided by The Spamhaus Project, under the terms at
+  <https://www.spamhaus.org/drop/terms/>.
+- FireHOL level 1 (<https://iplists.firehol.org>) aggregates public lists, each
+  under its own terms.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,42 @@
+version: 2
+
+builds:
+  - main: ./cmd/denyd
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+
+nfpms:
+  - maintainer: Andrii Kohut <kogut.andriy@gmail.com>
+    description: Bans IP addresses from log matches, countries and blocklists with nftables.
+    homepage: https://github.com/andriykohut/denyd
+    license: MIT
+    formats:
+      - deb
+      - rpm
+    contents:
+      - src: packaging/denyd.service
+        dst: /usr/lib/systemd/system/denyd.service
+      - src: examples/denyd.toml
+        dst: /etc/denyd/denyd.toml
+        type: config|noreplace
+        file_info:
+          mode: 0600
+          owner: root
+          group: root
+      - src: examples/denyd.toml
+        dst: /usr/share/doc/denyd/examples/denyd.toml
+      - src: testdata/
+        dst: /usr/share/doc/denyd/examples/testdata
+      - dst: /var/lib/denyd
+        type: dir
+    scripts:
+      postremove: packaging/postremove.sh
