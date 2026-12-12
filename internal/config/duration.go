@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -24,7 +25,8 @@ var units = []struct {
 }
 
 // UnmarshalText parses text such as "30d", "1w" or "1h30m". A number without a
-// unit is an error, except "0".
+// unit is an error, except "0", and so is a negative duration or one that does
+// not fit in a time.Duration.
 func (d *Duration) UnmarshalText(text []byte) error {
 	parsed, err := parseDuration(string(text))
 	if err != nil {
@@ -38,11 +40,21 @@ func parseDuration(s string) (time.Duration, error) {
 	for _, u := range units {
 		if count, ok := strings.CutSuffix(s, u.suffix); ok {
 			if n, err := strconv.Atoi(count); err == nil {
+				if n < 0 {
+					return 0, fmt.Errorf("%q: must not be negative", s)
+				}
+				if time.Duration(n) > math.MaxInt64/u.size {
+					return 0, fmt.Errorf("%q: too large", s)
+				}
 				return time.Duration(n) * u.size, nil
 			}
 		}
 	}
-	return time.ParseDuration(s)
+	d, err := time.ParseDuration(s)
+	if err == nil && d < 0 {
+		return 0, fmt.Errorf("%q: must not be negative", s)
+	}
+	return d, err
 }
 
 // FormatDuration writes d with the largest of the units w, d, h, m and s that

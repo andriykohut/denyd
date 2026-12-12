@@ -1,3 +1,8 @@
+// Package notify tells the administrator about bans and problems through a
+// webhook without flooding it. A Notifier fills a body template for each event
+// and sends at most one body a minute, grouping the events that arrive in
+// between. Problems tracks conditions that are reported once when they start and
+// once when they clear, however often they recur in between.
 package notify
 
 import (
@@ -9,7 +14,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,7 +26,7 @@ const (
 	maxListed     = 10
 )
 
-var jsonStart = regexp.MustCompile(`^(\[|\{\s*["}])`)
+var zeroPlaceholders = strings.NewReplacer("{message}", "0", "{ip}", "0", "{country}", "0", "{rule}", "0", "{duration}", "0", "{step}", "0")
 
 // Event is one thing to tell the user. Text fills {message} in the template;
 // IP, Country, Rule, Duration and Step fill the placeholders of the same name.
@@ -43,13 +47,14 @@ type Notifier struct {
 }
 
 // New returns a Notifier that fills body in with {message}, {ip}, {country},
-// {rule}, {duration} and {step}. When body starts like a JSON array or object
-// ("[", or "{" followed by a quote or "}") every value is JSON-string-escaped
-// first. A body such as "{message}" is plain text.
+// {rule}, {duration} and {step}. When body is a JSON object or array once
+// every placeholder is replaced by 0, every value is JSON-string-escaped first.
+// A body such as "{message}" or "[denyd] {message}" is plain text.
 func New(body string) *Notifier {
+	zeroed := strings.TrimSpace(zeroPlaceholders.Replace(body))
 	return &Notifier{
 		template: body,
-		jsonBody: jsonStart.MatchString(strings.TrimSpace(body)),
+		jsonBody: (strings.HasPrefix(zeroed, "{") || strings.HasPrefix(zeroed, "[")) && json.Valid([]byte(zeroed)),
 	}
 }
 
@@ -64,28 +69,37 @@ func (n *Notifier) Add(e Event, now time.Time) (string, bool) {
 		return "", false
 	}
 	n.lastSent = now
-	return n.fill(e.Text, e.IP, e.Country, e.Rule, e.Duration, strconv.Itoa(e.Step)), true
+	return n.fillEvent(e), true
 }
 
-// Flush returns one body listing the queued events once a minute has passed
-// since the last body went out. It lists the first ten events and counts the
-// rest. In it {message} is the list and every other placeholder is empty.
+// Flush returns the body for the queued events once a minute has passed since
+// the last body went out. A single event is filled in as Add would. Several
+// share one body that lists the first ten and counts the rest; in it {message}
+// is the list and every other placeholder is empty.
 func (n *Notifier) Flush(now time.Time) (string, bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if len(n.queue) == 0 || now.Sub(n.lastSent) < groupInterval {
 		return "", false
 	}
-	lines := []string{fmt.Sprintf("%d events in the last minute:", len(n.queue))}
-	for _, e := range n.queue[:min(len(n.queue), maxListed)] {
-		lines = append(lines, e.Text)
-	}
-	if more := len(n.queue) - maxListed; more > 0 {
-		lines = append(lines, fmt.Sprintf("… and %d more", more))
-	}
+	queue := n.queue
 	n.queue = nil
 	n.lastSent = now
+	if len(queue) == 1 {
+		return n.fillEvent(queue[0]), true
+	}
+	lines := []string{fmt.Sprintf("%d events in the last minute:", len(queue))}
+	for _, e := range queue[:min(len(queue), maxListed)] {
+		lines = append(lines, e.Text)
+	}
+	if more := len(queue) - maxListed; more > 0 {
+		lines = append(lines, fmt.Sprintf("… and %d more", more))
+	}
 	return n.fill(strings.Join(lines, "\n"), "", "", "", "", ""), true
+}
+
+func (n *Notifier) fillEvent(e Event) string {
+	return n.fill(e.Text, e.IP, e.Country, e.Rule, e.Duration, strconv.Itoa(e.Step))
 }
 
 func (n *Notifier) fill(message, ip, country, rule, duration, step string) string {

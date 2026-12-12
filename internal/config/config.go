@@ -260,6 +260,10 @@ func (c *Config) validate() error {
 			return fmt.Errorf("blocklist %q: %w", l.URL, err)
 		}
 	}
+	// The URL stays out of the error, because webhook URLs usually carry a secret.
+	if c.Notify.URL != "" && !isHTTPURL(c.Notify.URL) {
+		return errors.New("notify.url must be http or https")
+	}
 	return c.validateRules()
 }
 
@@ -308,9 +312,13 @@ func parseAddresses(addresses []string) ([]netip.Prefix, error) {
 	return prefixes, nil
 }
 
+func isHTTPURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
 func (l List) validate() error {
-	u, err := url.Parse(l.URL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if !isHTTPURL(l.URL) {
 		return errors.New("url must be http or https")
 	}
 	if time.Duration(l.Every) < minListEvery {

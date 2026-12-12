@@ -76,13 +76,12 @@ func TestPlaceholders(t *testing.T) {
 		t.Errorf("single event body = %q", body)
 	}
 	n.Add(e, t0.Add(time.Second))
-	want := "1 events in the last minute:\nbanned|||||"
-	if body, _ := n.Flush(t0.Add(time.Minute)); body != want {
-		t.Errorf("grouped body = %q, want %q", body, want)
+	if body, _ := n.Flush(t0.Add(time.Minute)); body != "banned|203.0.113.9|CN|ssh|1d|2" {
+		t.Errorf("body of the one held-back event = %q", body)
 	}
 }
 
-func TestJSONTemplateEscapes(t *testing.T) {
+func TestOnlyJSONTemplateEscapes(t *testing.T) {
 	n := notify.New(`{"text":"{message}"}`)
 	e := notify.Event{Text: `say "hi" {ip}`, IP: "203.0.113.9"}
 
@@ -94,6 +93,11 @@ func TestJSONTemplateEscapes(t *testing.T) {
 	}
 	if got.Text != e.Text {
 		t.Errorf("text = %q, want %q", got.Text, e.Text)
+	}
+
+	plain, _ := notify.New("[denyd] {message}").Add(e, t0)
+	if want := "[denyd] " + e.Text; plain != want {
+		t.Errorf("plain body = %q, want %q", plain, want)
 	}
 }
 
