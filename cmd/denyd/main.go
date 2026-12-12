@@ -28,6 +28,7 @@ const usage = `usage: denyd <command> [arguments]
   ban <ip> [-for 1d]      ban an address, for good unless -for is given
   unban <ip>              lift a ban
   bans                    list the bans in force
+  test <rule> <file|->    show what a rule matches in a log, - for stdin
 `
 
 func main() {
@@ -44,6 +45,7 @@ func main() {
 		"ban":   banIP,
 		"unban": unbanIP,
 		"bans":  listBans,
+		"test":  testRule,
 	}
 	command, ok := commands[os.Args[1]]
 	if !ok {
@@ -94,30 +96,35 @@ func banIP(args []string) error {
 		_, err := daemon.ParseBanLength(s)
 		return err
 	})
-	ip := parseWithIP(flags, args)
+	ip := parseWithArgs(flags, args, 1)[0]
 	_, err := call(daemon.Request{Cmd: "ban", IP: ip, For: length})
 	return err
 }
 
 func unbanIP(args []string) error {
-	ip := parseWithIP(flag.NewFlagSet("unban", flag.ExitOnError), args)
+	ip := parseWithArgs(flag.NewFlagSet("unban", flag.ExitOnError), args, 1)[0]
 	_, err := call(daemon.Request{Cmd: "unban", IP: ip})
 	return err
 }
 
-// parseWithIP parses flags, which may come before or after the one <ip>
-// argument, and returns the argument. Anything else is a usage error.
-func parseWithIP(flags *flag.FlagSet, args []string) string {
-	flags.Parse(args)
-	if flags.NArg() == 0 {
-		usageExit()
+// parseWithArgs parses flags, which may come before, between or after the n
+// positional arguments, and returns the arguments. Anything else is a usage
+// error.
+func parseWithArgs(flags *flag.FlagSet, args []string, n int) []string {
+	var positionals []string
+	for range n {
+		flags.Parse(args)
+		if flags.NArg() == 0 {
+			usageExit()
+		}
+		positionals = append(positionals, flags.Arg(0))
+		args = flags.Args()[1:]
 	}
-	ip := flags.Arg(0)
-	flags.Parse(flags.Args()[1:])
+	flags.Parse(args)
 	if flags.NArg() > 0 {
 		usageExit()
 	}
-	return ip
+	return positionals
 }
 
 func listBans(args []string) error {

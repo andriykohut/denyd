@@ -1,0 +1,71 @@
+# Example values: set your own log paths, allow addresses and hosts.
+
+# How long an address goes without a new ban before denyd forgets its history and
+# starts its next ban at the first step of the ladder. The default is 30d.
+# forget_after = "30d"
+
+[http]
+listen = "127.0.0.1:9737"
+
+[allow]
+addresses = ["192.0.2.10", "192.0.2.64/28"]
+
+# Cloudflare's edge networks. These are never banned, and a rule that blames one
+# is logged: the log then holds the proxy's address, not the visitor's.
+[[never_block]]
+url = "https://www.cloudflare.com/ips-v4"
+
+[[never_block]]
+url = "https://www.cloudflare.com/ips-v6"
+
+# Spamhaus DROP: networks run by or hijacked for criminals. Free to use; credit
+# The Spamhaus Project.
+[[blocklist]]
+url = "https://www.spamhaus.org/drop/drop_v4.json"
+
+[[blocklist]]
+url = "https://www.spamhaus.org/drop/drop_v6.json"
+
+# FireHOL level 1: an aggregate of several lists, each under its own terms.
+# Credit the FireHOL project.
+[[blocklist]]
+url = "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset"
+
+# Optional: block countries by two-letter code, and send the bans of rules with
+# notify = true to a webhook.
+# [countries]
+# block = ["XX", "YY"]
+#
+# [notify]
+# url = "https://ntfy.example.net/denyd"
+
+# The unit is ssh.service on Debian and Ubuntu, sshd.service on RHEL and Fedora.
+[[rule]]
+name   = "ssh-failed-password"
+source = "journald"
+unit   = "ssh.service"
+regex  = 'Failed password for .* from (?P<ip>\S+)'
+hits   = 5
+within = "10m"
+ban    = ["1h", "1d", "1w"]
+notify = true
+
+# client_ip is the visitor only when Caddy's trusted_proxies lists your CDN.
+[[rule]]
+name   = "caddy-auth-failures"
+source = "/var/log/caddy/access.log"
+ip     = "request.client_ip"
+when   = { status = [401, 403] }
+hits   = 10
+within = "5m"
+ban    = ["1h", "1d"]
+
+# Behind a proxy, the leading address is the visitor's only when nginx's realip
+# module restores it. The pattern assumes the combined log format.
+[[rule]]
+name   = "nginx-auth-failures"
+source = "/var/log/nginx/access.log"
+regex  = '^(?P<ip>\S+) \S+ \S+ \[[^\]]+\] "[^"]*" (?:401|403) '
+hits   = 10
+within = "5m"
+ban    = ["1h", "1d"]

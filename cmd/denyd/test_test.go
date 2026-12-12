@@ -1,0 +1,72 @@
+package main
+
+import (
+	"io"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/andriykohut/denyd/internal/config"
+)
+
+func exampleConfig(t *testing.T) *config.Config {
+	t.Helper()
+	data, err := os.ReadFile("../../examples/denyd.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func TestExampleRulesMatchSampleLogs(t *testing.T) {
+	cfg := exampleConfig(t)
+	tests := []struct {
+		rule, log string
+		want      []string
+	}{
+		{"ssh-failed-password", "sshd.jsonl", []string{
+			// The ::ffff:203.0.113.9 line counts as 203.0.113.9.
+			"203.0.113.9\t6 hits\treaches threshold (5)\n",
+			"2001:db8:1:2::/64\t3 hits\n",
+			"198.51.100.20\t2 hits\n",
+		}},
+		{"caddy-auth-failures", "caddy.log", []string{
+			"203.0.113.9\t11 hits\treaches threshold (10)\n",
+			"198.51.100.20\t2 hits\n",
+		}},
+		{"nginx-auth-failures", "nginx.log", []string{
+			"203.0.113.9\t11 hits\treaches threshold (10)\n",
+			"198.51.100.20\t2 hits\n",
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.rule, func(t *testing.T) {
+			f, err := os.Open("../../testdata/" + tt.log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+
+			var out strings.Builder
+			if err := runTest(cfg, tt.rule, f, &out); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("output lacks %q:\n%s", want, out.String())
+				}
+			}
+		})
+	}
+}
+
+func TestUnknownRule(t *testing.T) {
+	err := runTest(exampleConfig(t), "nope", strings.NewReader(""), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), `no rule "nope"`) {
+		t.Errorf("error = %v, want no rule \"nope\"", err)
+	}
+}
