@@ -46,6 +46,13 @@ nfpms:
         dst: /usr/share/bash-completion/completions/denyd
       - src: packaging/completions/denyd.fish
         dst: /usr/share/fish/vendor_completions.d/denyd.fish
+      # Debian's zsh does not search site-functions under /usr/share, and Fedora's has no vendor-completions.
+      - src: packaging/completions/_denyd
+        dst: /usr/share/zsh/vendor-completions/_denyd
+        packager: deb
+      - src: packaging/completions/_denyd
+        dst: /usr/share/zsh/site-functions/_denyd
+        packager: rpm
       - src: examples/denyd.toml
         dst: /usr/share/doc/denyd/examples/denyd.toml
       - src: testdata/

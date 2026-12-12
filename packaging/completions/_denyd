@@ -1,0 +1,41 @@
+#compdef denyd
+# zsh completion for denyd(8). It never runs denyd, so it works the same for
+# every user. Rule names and bans are left out, because only root can read them.
+
+local curcontext=$curcontext state
+local -a line commands=(
+	'run:run the daemon'
+	'ban:ban an address'
+	'unban:lift a ban'
+	'bans:list the bans in force'
+	'test:show what a rule matches in a log'
+	'help:print the usage'
+)
+local -A opt_args
+
+if ((CURRENT == 2)); then
+	_describe command commands
+	return
+fi
+
+# _arguments expects the command's own name first.
+shift words
+((CURRENT--))
+
+# The action () completes nothing, and with it _arguments offers the flags only
+# once a - is typed. The usual one-space action would list the flags but stop
+# Tab from inserting them.
+case $words[1] in
+run)
+	_arguments '-config[config file]:file:_files' '*: :()'
+	;;
+ban)
+	_arguments '-for[ban length, such as 12h or 1d]:length:()' '*:address:()'
+	;;
+test)
+	_arguments -C '-config[config file]:file:_files' '1:rule:()' '2:log file:->log' '*: :()' && return
+	if [[ $state == log ]]; then
+		_alternative 'files:log file:_files' 'stdin:standard input:((-\:"standard input"))'
+	fi
+	;;
+esac
