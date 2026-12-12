@@ -57,6 +57,11 @@ func TestTableLifecycle(t *testing.T) {
 	if got, want := elements(t, "bans4"), []string{"198.51.100.7"}; !slices.Equal(got, want) {
 		t.Errorf("bans4 after delete = %q, want %q", got, want)
 	}
+
+	run(t, nft.DeleteTable())
+	if err := nft.Run(nft.DeleteTable()); err == nil {
+		t.Error("deleting the table again succeeded, want an error")
+	}
 }
 
 func run(t *testing.T, script string) {

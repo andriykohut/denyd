@@ -40,6 +40,9 @@ func TestControlSocket(t *testing.T) {
 	if resp := call(daemon.Request{Cmd: "ban", IP: "198.51.100.11", For: "1d"}); !resp.OK {
 		t.Fatalf("ban = %+v, want OK", resp)
 	}
+	if err := d.ServeControl(t.Context(), path); err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Errorf("a second ServeControl on the socket = %v, want an in-use error", err)
+	}
 	resp := call(daemon.Request{Cmd: "bans"})
 	if len(resp.Bans) != 1 || resp.Bans[0].IP != "198.51.100.11" || resp.Bans[0].Rule != "manual" {
 		t.Errorf("bans = %+v, want the manual ban on 198.51.100.11", resp)

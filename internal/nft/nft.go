@@ -5,6 +5,7 @@ package nft
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math"
 	"os/exec"
@@ -41,6 +42,12 @@ const table = `table inet denyd {
 // rewrites its rules. It is safe to run repeatedly: set elements survive.
 func Setup() string {
 	return "add table inet denyd\nflush table inet denyd\n\n" + table
+}
+
+// DeleteTable returns the script that removes the table with every ban and set
+// in it. nft fails it when the table does not exist.
+func DeleteTable() string {
+	return "delete table inet denyd\n"
 }
 
 // AddBans returns the script that bans each of bans until its expiry, with the
@@ -104,14 +111,23 @@ func rangeElement(r netlist.Range) string {
 	return r.From.String() + "-" + r.To.String()
 }
 
+// runTimeout leaves room for a push of every country range, which takes seconds.
+const runTimeout = time.Minute
+
 // Run applies script to nftables in one transaction, so either all of it takes
-// effect or none. A delete of an element that is already gone is not an error.
+// effect or none. A delete of an element that is already gone is not an error,
+// and nft is killed if it has not finished within a minute.
 func Run(script string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
+	defer cancel()
 	var stderr bytes.Buffer
-	cmd := exec.Command("nft", "-f", "-")
+	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(script)
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("nft: timed out after %s", runTimeout)
+		}
 		alreadyGone := strings.HasPrefix(script, "delete element") && strings.Contains(stderr.String(), "No such file or directory")
 		if alreadyGone {
 			return nil

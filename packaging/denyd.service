@@ -8,6 +8,7 @@ After=network-online.target
 Type=exec
 ExecStart=/usr/bin/denyd run
 Restart=on-failure
+RestartSec=5s
 RuntimeDirectory=denyd
 StateDirectory=denyd
 UMask=0077

@@ -32,7 +32,9 @@ const (
 // Start-up restores the stored bans into nftables and runs the first Refresh
 // before it opens the listeners or follows any log, because until then the
 // allowlist is empty and allowlisted visitors would be banned. A failed
-// restore or first Refresh is logged and does not stop start-up.
+// restore or first Refresh is logged and does not stop start-up. In dry-run,
+// start-up instead deletes the nft table, if there is one, and nft is not run
+// again.
 func (d *Daemon) Run(ctx context.Context, controlSocket string) error {
 	if err := d.prepare(ctx); err != nil {
 		return err
@@ -72,7 +74,13 @@ func (d *Daemon) Run(ctx context.Context, controlSocket string) error {
 }
 
 func (d *Daemon) prepare(ctx context.Context) error {
-	if !d.cfg.DryRun {
+	if d.cfg.DryRun {
+		// A table left by an enforcing run would go on dropping traffic. The error
+		// is ignored because the table, or nft itself, may well be missing.
+		if d.nft(nft.DeleteTable()) == nil {
+			d.log.Info("removed the nft table inet denyd, as dry-run enforces nothing")
+		}
+	} else {
 		if err := nft.Available(); err != nil {
 			return fmt.Errorf("nft not found: %w", err)
 		}
@@ -156,18 +164,20 @@ func followLines(ctx context.Context, source string, out chan<- []byte) error {
 	return follow.File(ctx, source, filePoll, out)
 }
 
-// listenHTTP listens on a "host:port" TCP address or on "unix:<path>". The
-// Unix socket is group-writable so a reverse proxy in the group can connect.
+// listenHTTP listens on a "host:port" TCP address or on "unix:<path>". Any
+// local user may connect to the Unix socket, as to loopback TCP, so a reverse
+// proxy that runs unprivileged can reach it; HTTP has no write actions.
 func listenHTTP(listen string) (net.Listener, error) {
 	path, isUnix := strings.CutPrefix(listen, "unix:")
 	if !isUnix {
 		return net.Listen("tcp", listen)
 	}
-	return listenUnix(path, 0o660)
+	return listenUnix(path, 0o666)
 }
 
 // listenUnix listens on a Unix socket at path with mode perm, replacing a
-// socket left by an earlier run. It fails if path holds anything else.
+// socket left by an earlier run. It fails if path holds anything else, or a
+// socket that a running process still answers on.
 func listenUnix(path string, perm os.FileMode) (net.Listener, error) {
 	if err := removeStaleSocket(path); err != nil {
 		return nil, err
@@ -193,6 +203,10 @@ func removeStaleSocket(path string) error {
 	}
 	if info.Mode().Type() != os.ModeSocket {
 		return fmt.Errorf("%s exists and is not a socket", path)
+	}
+	if conn, err := net.Dial("unix", path); err == nil {
+		conn.Close()
+		return fmt.Errorf("%s is in use by a running denyd", path)
 	}
 	return os.Remove(path)
 }

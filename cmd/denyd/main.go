@@ -79,7 +79,7 @@ func run(args []string) error {
 		Config:   cfg,
 		StateDir: stateDir,
 		Nft:      nft.Run,
-		Logger:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		Logger:   slog.New(slog.NewTextHandler(os.Stderr, logOptions())),
 	})
 	if err != nil {
 		return err
@@ -87,6 +87,20 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return d.Run(ctx, controlSocket)
+}
+
+// logOptions leaves out the time when stderr goes to the journal, which
+// systemd signals with JOURNAL_STREAM: journald stamps every line itself.
+func logOptions() *slog.HandlerOptions {
+	if os.Getenv("JOURNAL_STREAM") == "" {
+		return nil
+	}
+	return &slog.HandlerOptions{ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey && len(groups) == 0 {
+			return slog.Attr{}
+		}
+		return a
+	}}
 }
 
 func banIP(args []string) error {

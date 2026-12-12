@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"sync"
@@ -69,6 +70,10 @@ func (d *Daemon) handleControl(conn net.Conn) {
 	conn.SetDeadline(time.Now().Add(controlTimeout))
 	var req Request
 	err := json.NewDecoder(conn).Decode(&req)
+	if errors.Is(err, io.EOF) {
+		// Nobody to answer: another denyd checking whether this one runs sends nothing.
+		return
+	}
 	var bans []BanView
 	if err == nil {
 		bans, err = d.control(req, time.Now())
