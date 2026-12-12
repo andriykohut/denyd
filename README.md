@@ -36,6 +36,8 @@ The installed config is a copy of [`examples/denyd.toml`](examples/denyd.toml).
 denyd refuses to start if the file is not owned by root or if group or others
 can write to it. Changes take effect when denyd restarts.
 
+Full reference: `man denyd`.
+
 - `dry_run = true`: enforce nothing. denyd logs the bans it would make, and
   `/check` lets every visitor through, counting those it would have turned
   away in `denyd_checks_total{result="would_deny"}`. The installed config

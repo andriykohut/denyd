@@ -1,0 +1,725 @@
+.Dd December 12, 2026
+.Dt DENYD 8
+.Os
+.Sh NAME
+.Nm denyd
+.Nd ban abusive IP addresses with nftables
+.Sh SYNOPSIS
+.Nm
+.Cm run
+.Op Fl config Ar file
+.Nm
+.Cm ban
+.Op Fl for Ar duration
+.Ar address
+.Nm
+.Cm unban
+.Ar address
+.Nm
+.Cm bans
+.Nm
+.Cm test
+.Op Fl config Ar file
+.Ar rule
+.Ar file | Fl
+.Sh DESCRIPTION
+.Nm
+follows log files and the systemd journal and bans the addresses that
+its rules match.
+A rule names a log, a pattern that finds an address in each line, how many
+matches within what time lead to a ban, and how long the ban lasts.
+Bans, blocked countries and downloaded blocklists are enforced in an nftables
+table of its own,
+.Li inet denyd ,
+which drops their packets before connection tracking and leaves the rest of
+the firewall alone.
+A site behind a CDN, where the firewall sees only the CDN's addresses, gets
+the same decisions through its reverse proxy, which asks
+.Nm
+about each request; see
+.Sx HTTP ENDPOINTS .
+.Pp
+.Nm
+runs as root, as
+.Xr nft 8
+requires.
+It fails open on the proxy side.
+A request whose visitor it cannot identify is answered 200, and the proxy
+configuration under
+.Sx EXAMPLES
+lets a request through when
+.Nm
+cannot be reached.
+The nftables table stays in place when the daemon stops, so bans already made
+remain in force.
+.Sh COMMANDS
+Flags may come before, between or after a command's arguments.
+.Cm ban ,
+.Cm unban
+and
+.Cm bans
+talk to the running daemon through its control socket, which only root can
+open.
+.Ql denyd help ,
+.Ql denyd \-h
+and
+.Ql denyd \-\-help
+print the usage to standard output.
+.Bl -tag -width Ds
+.It Cm run Op Fl config Ar file
+Run the daemon in the foreground until it receives
+.Dv SIGINT
+or
+.Dv SIGTERM .
+It reads the configuration from
+.Ar file ,
+by default
+.Pa /etc/denyd/denyd.toml .
+Unless
+.Va dry_run
+is set, it creates its nftables table and restores the bans in
+.Pa /var/lib/denyd/state.json .
+It loads the country file and the address lists, and only then opens the HTTP
+listener and the control socket and starts following logs.
+A failure to push the restored bans to nftables or to download a list is
+logged and does not stop start-up.
+A state file that cannot be read does.
+Log messages go to standard error.
+.It Cm ban Oo Fl for Ar duration Oc Ar address
+Ban
+.Ar address
+now.
+Without
+.Fl for
+the ban is permanent; with it, the ban lasts
+.Ar duration ,
+which must be positive.
+The ban is recorded under the rule name
+.Li manual
+with step 0.
+It replaces any ban in force on the address, whatever made it.
+It leaves the address's ban history alone, so it does not move the address
+up a rule's ban lengths.
+.Pp
+.Ar address
+is an IPv4 or IPv6 address, or an IPv6 /64 prefix as
+.Cm bans
+lists it.
+An IPv6 address is banned together with its whole /64.
+Any other prefix is refused, and so is an address that is allowlisted,
+never-block, or private or reserved.
+If
+.Xr nft 8
+rejects the change, the ban is still recorded, a later refresh applies it
+again, and the command reports the error.
+.It Cm unban Ar address
+Lift the ban on
+.Ar address ,
+which takes the same forms as for
+.Cm ban .
+It also clears the address's ban history, so that its next ban by a rule
+starts at the first of the rule's ban lengths.
+It is an error if the address is not banned.
+.It Cm bans
+Print the bans in force, oldest first, as a table with a header row and one
+row per ban.
+The columns are:
+.Pp
+.Bl -tag -width EXPIRES -compact -offset indent
+.It Li IP
+The address for IPv4, the /64 prefix for IPv6.
+.It Li COUNTRY
+The two-letter country code from the country file, or
+.Li \-
+when the address is not in it.
+.It Li RULE
+The name of the rule that made the ban, or
+.Li manual .
+.It Li STEP
+The position of the ban's length in the rule's
+.Va ban
+list, counted from 1, or 0 for a manual ban.
+.It Li EXPIRES
+The end of the ban in local time as
+.Li YYYY\-MM\-DD HH:MM:SS ,
+or
+.Li never .
+.El
+.Pp
+The table goes to standard output.
+When there is at least one ban, the line
+.Dq IP geolocation by DB-IP ,
+the credit for the country data, goes to standard error.
+.It Cm test Oo Fl config Ar file Oc Ar rule Ar file | Fl
+Show what the rule named
+.Ar rule
+matches in a log, so that a rule can be tried before it is put to use.
+.Cm test
+reads the log from
+.Ar file ,
+or from standard input when
+.Ar file
+is
+.Fl ,
+and the configuration from the
+.Fl config
+file, by default
+.Pa /etc/denyd/denyd.toml .
+It does not contact the daemon, and it does not check who owns the
+configuration file.
+.Pp
+Each line that the rule matches is printed as the address the rule blames, a
+tab and the line.
+A blank line follows, then one row per banned range, with the most hits
+first: the range, which is the address for IPv4 and the /64 prefix for IPv6,
+a tab, and the number of hits.
+A range whose hits reach the rule's
+.Va hits
+is marked with a tab and
+.Dq reaches threshold (N) ,
+where N is the value of
+.Va hits .
+.Cm test
+ignores the rule's
+.Va source
+and
+.Va within ;
+it applies
+.Va unit ,
+.Va regex ,
+.Va ip
+and
+.Va when .
+.Pp
+A rule whose source is
+.Li journald
+matches only JSON records, so its input must come from
+.Ql journalctl \-o json .
+.Pp
+.Cm test
+exits 1 when
+.Ar rule
+does not exist, and when no line matches it.
+.El
+.Ss Durations
+A duration, in the configuration and for
+.Fl for ,
+is written in Go syntax: one or more numbers, each followed by a unit, as in
+.Li 90s
+or
+.Li 1h30m .
+The units are
+.Li ns ,
+.Li us ,
+.Li ms ,
+.Li s ,
+.Li m
+and
+.Li h .
+A whole number of days or weeks alone is also valid, as in
+.Li 30d
+or
+.Li 1w ;
+a day is 24 hours and a week 7 days.
+Days and weeks cannot be combined with other units, so write
+.Li 36h
+rather than
+.Li 1d12h .
+A number without a unit is an error, except
+.Li 0 .
+.Sh CONFIGURATION
+The configuration is a TOML file, by default
+.Pa /etc/denyd/denyd.toml .
+It is read once, when
+.Cm run
+starts, so a change takes effect when the daemon is restarted.
+An unknown key is an error, and so is a value that breaks a constraint below.
+The message names the key or the rule.
+.Pp
+.Cm run
+refuses a file that is not owned by root or that group or others can write
+to, because the file holds secrets and decides who is banned.
+.Pp
+Each key is listed with its type.
+Keys without a default are optional unless the text says they are required.
+.Ss Top level
+.Bl -tag -width Ds
+.It Va dry_run Pq Em boolean
+Default
+.Li false .
+When true,
+.Nm
+enforces nothing: it never runs
+.Xr nft 8 ,
+and it neither reads nor writes
+.Pa state.json .
+It starts with no bans.
+A ban that a rule or the
+.Cm ban
+command would make is logged as
+.Li would-ban ,
+counted, and listed by
+.Cm bans
+and
+.Li /bans
+until the daemon stops or the ban expires.
+.Li /check
+always answers 200, and counts a visitor it would have turned away as
+.Li would_deny .
+A ban made in dry-run is not sent to the webhook.
+The country file and the lists are still downloaded.
+.It Va forget_after Pq Em duration
+Default
+.Li 30d .
+How long an address must go without a ban before
+.Nm
+forgets how often it was banned, so that its next ban by a rule starts at the
+first of the rule's ban lengths.
+The time counts from the end of the address's last ban.
+.El
+.Ss [http]\&
+.Bl -tag -width Ds
+.It Va listen Pq Em string
+Default
+.Li 127.0.0.1:9737 .
+Where the
+.Sx HTTP ENDPOINTS
+are served: either
+.Ar host : Ns Ar port
+for TCP, or
+.Li unix\&: Ns Ar /absolute/path
+for a Unix socket.
+A socket is created with mode 0660, and a socket left by an earlier run is
+replaced.
+.El
+.Ss [allow]\&
+Addresses that are never banned and never blocked.
+.Bl -tag -width Ds
+.It Va addresses Pq Em array of strings
+IP addresses and CIDR prefixes.
+.It Va hostnames Pq Em array of strings
+Host names, looked up every 5 minutes.
+A name that fails to resolve keeps the addresses it last resolved to.
+.El
+.Ss [countries]\&
+.Bl -tag -width Ds
+.It Va block Pq Em array of strings
+Country codes, each two uppercase letters.
+Addresses in these countries are dropped in nftables and turned away by
+.Li /check .
+Countries come from DB-IP's free country file, which
+.Nm
+downloads whether or not any country is blocked, since it also supplies the
+country shown for a ban.
+.El
+.Ss [[never_block]]\&
+A table that may be repeated.
+Each one is a list of addresses that are never banned and never blocked, for
+the edge networks of a CDN.
+A rule never bans one of these addresses.
+When a rule matches one, or
+.Li /check
+is asked about one,
+.Nm
+reports a problem: the proxy is passing on the CDN's address instead of the
+visitor's.
+Lists are downloaded and read as for
+.Li \&[[blocklist]] .
+.Bl -tag -width Ds
+.It Va url Pq Em string
+Required.
+An
+.Li http
+or
+.Li https
+URL.
+.It Va every Pq Em duration
+Default
+.Li 24h .
+At least
+.Li 1h .
+How often the list is downloaded again.
+.El
+.Ss [[blocklist]]\&
+A table that may be repeated.
+Each one is a list of addresses that are dropped in nftables and turned away
+by
+.Li /check .
+Private and reserved ranges in a list are ignored.
+.Bl -tag -width Ds
+.It Va url Pq Em string
+Required.
+An
+.Li http
+or
+.Li https
+URL.
+.It Va every Pq Em duration
+Default
+.Li 24h .
+At least
+.Li 1h .
+How often the list is downloaded again.
+.El
+.Pp
+A list file has one address or CIDR prefix per line, or a JSON object with a
+.Li cidr
+field per line, as Spamhaus publishes.
+Text after
+.Li #
+or
+.Li \&;
+is a comment, and a line that is none of these is skipped.
+A download replaces the stored copy only if the server answers 200, the file
+holds at least one range, and it holds at least half as many ranges as the
+stored copy.
+Otherwise the stored copy stays in use and the failure is logged.
+A download over 64 MiB is refused.
+The third failure in a row for one list is reported as a problem.
+.Ss [notify]\&
+A webhook that is sent a POST when a rule with
+.Va notify
+set bans an address, and when a problem starts or ends, such as a list that
+keeps failing to download or a failed
+.Xr nft 8
+command.
+Bans made with the
+.Cm ban
+command are not sent.
+.Bl -tag -width Ds
+.It Va url Pq Em string
+The webhook's URL.
+Nothing is sent when it is empty.
+.It Va headers Pq Em table of strings
+Headers added to the request, such as
+.Li Authorization .
+.Nm
+sets none of its own, so give a
+.Li Content-Type
+here if the receiver needs one.
+.It Va body Pq Em string
+Default
+.Li {message} .
+The request body, in which
+.Li {message} ,
+.Li {ip} ,
+.Li {country} ,
+.Li {rule} ,
+.Li {duration}
+and
+.Li {step}
+are replaced by the event's text, address, country code, rule name, ban
+length and ban step.
+When the body starts like JSON, that is with
+.Li \&[ ,
+or with
+.Li {
+followed by a double quote or
+.Li } ,
+the values are escaped as JSON strings.
+.El
+.Pp
+At most one POST goes out per minute.
+Events that arrive in between are sent together in the next one: its
+.Li {message}
+lists the first ten events and counts the rest, and the other placeholders
+are empty.
+A response other than 2xx is logged.
+.Ss [[rule]]\&
+A table that may be repeated, once for each rule.
+.Bl -tag -width Ds
+.It Va name Pq Em string
+Required, and unique.
+The name shown for the rule in
+.Cm bans ,
+in the logs and in metrics.
+.It Va source Pq Em string
+Required.
+Either
+.Li journald ,
+or the absolute path of a log file.
+The journal is followed from now.
+A file that exists when
+.Nm
+starts is followed from its end, and one that does not exist yet is read from
+its first line when it appears, as after a rotation.
+.It Va unit Pq Em string
+Only for
+.Li journald
+rules.
+Counts only the entries whose
+.Li _SYSTEMD_UNIT
+equals it.
+.It Va regex Pq Em string
+A regular expression in Go (RE2) syntax with a named group
+.Li ip ,
+which captures the address.
+A file rule matches it against each line, and a
+.Li journald
+rule against the
+.Li MESSAGE
+field.
+Exactly one of
+.Va regex
+and
+.Va ip
+is required, and a
+.Li journald
+rule must use
+.Va regex .
+.It Va ip Pq Em string
+For a log that has one JSON object per line: the dotted path of the field that
+holds the address, such as
+.Li request.client_ip .
+A line that is not a JSON object, or whose field is missing or not a string,
+does not match.
+.It Va when Pq Em table
+Only for
+.Li journald
+rules and rules with
+.Va ip .
+Conditions on the line's JSON fields, all of which must hold.
+Each key is the dotted path of a field.
+A value is a string, number or boolean that the field must equal; an array of
+these, any one of which the field may equal; or a table
+.Li { regex = '...' } ,
+which a string field must match.
+For example,
+.Li { status = [401, 403] } .
+.It Va hits Pq Em integer
+Required, at least 1.
+A ban follows when this many lines match one address within the time given by
+.Va within .
+Lines from a banned address do not count.
+An IPv6 address is counted and banned with its /64, and an IPv4-mapped IPv6
+address as the IPv4 address.
+An address that is allowlisted, never-block, or private or reserved is never
+banned.
+.It Va within Pq Em duration
+Required, greater than zero.
+The time in which
+.Va hits
+matching lines must fall.
+.It Va ban Pq Em duration or array of durations
+Required, each greater than zero.
+The ban lengths that an address steps through as it is banned again: the
+first ban uses the first length, the second ban the second, and the last
+length repeats.
+The count of an address's bans is shared by all rules and is forgotten after
+.Va forget_after .
+.It Va notify Pq Em boolean
+Default
+.Li false .
+Send this rule's bans to the
+.Li \&[notify]
+webhook.
+.El
+.Sh HTTP ENDPOINTS
+The daemon serves HTTP on the
+.Va listen
+address.
+All three endpoints answer
+.Li GET .
+There is no authentication, so keep the listener on loopback or a Unix socket,
+or put a proxy that authenticates in front of it.
+.Ss /check
+Answers whether a visitor may connect.
+The reverse proxy sends the visitor's address in the header
+.Li X-Denyd-IP ,
+and
+.Nm
+believes it only if the connection comes from loopback or a Unix socket and
+the header occurs exactly once with a valid address.
+The proxy must set the header itself, replacing any value the visitor sent.
+.Pp
+The answer is 403 with the body
+.Li Access denied
+when the address is banned, in a blocked country or in a blocklist.
+Otherwise it is 200 with an empty body.
+An address that is allowlisted, never-block, or private or reserved always
+gets 200.
+.Pp
+The check fails open.
+A request that is not from loopback or a Unix socket, or whose header is
+missing, repeated or not an address, is answered 200, and
+.Nm
+reports a problem, so a proxy that is set up wrongly never locks everybody out.
+.Ss /bans
+The bans in force as a JSON array, oldest first, with these fields:
+.Bl -tag -width Ds
+.It Va ip
+The address for IPv4, the /64 prefix for IPv6.
+.It Va country
+The country code, or an empty string when the address is not in the country
+file.
+.It Va rule
+The rule's name, or
+.Li manual .
+.It Va since
+When the ban began, as an RFC 3339 time.
+.It Va expires
+When the ban ends, as an RFC 3339 time.
+Left out for a permanent ban.
+.It Va step
+The ban's step, 0 for a manual ban.
+.El
+.Ss /metrics
+Prometheus metrics in the text exposition format:
+.Bl -tag -width Ds
+.It Li denyd_bans_total Pq counter
+Bans made by rules, labelled
+.Li rule
+and
+.Li country .
+Manual bans are not counted.
+.It Li denyd_rule_hits_total Pq counter
+Log lines that matched a rule, labelled
+.Li rule .
+Matches on exempt addresses count too.
+.It Li denyd_active_bans Pq gauge
+Bans in force.
+.It Li denyd_checks_total Pq counter
+Answers given to
+.Li /check ,
+labelled
+.Li result
+with
+.Li allow ,
+.Li deny
+or
+.Li would_deny ,
+which is a visitor that dry-run let through.
+.It Li denyd_check_duration_seconds Pq histogram
+Time taken to answer
+.Li /check ,
+in buckets from 0.1 to 5 milliseconds.
+.It Li denyd_list_updated_timestamp_seconds Pq gauge
+The Unix time of a list's last successful download, or 0 if there has been
+none.
+Labelled
+.Li list ,
+which is
+.Li countries
+for the country file and the URL for every other list.
+.It Li denyd_list_entries Pq gauge
+The number of address ranges loaded from a list, labelled
+.Li list .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/denyd/denyd.toml
+The configuration.
+.It Pa /var/lib/denyd/state.json
+The bans in force and the ban history, replaced after every change, with mode
+0600.
+.It Pa /var/lib/denyd/
+Downloaded data: the country file
+.Pa dbip-country-lite-YYYY-MM.csv.gz ,
+and in
+.Pa lists/
+one file for each list.
+When a new month's country file has loaded, the older ones are removed.
+.It Pa /run/denyd/control.sock
+The control socket of
+.Cm ban ,
+.Cm unban
+and
+.Cm bans ,
+with mode 0600.
+.It Pa /usr/lib/systemd/system/denyd.service
+The systemd unit, which the package installs but does not enable.
+.It Pa /usr/share/doc/denyd/examples/
+An example configuration and sample logs, in
+.Pa testdata/ ,
+for
+.Cm test .
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Success.
+This includes
+.Cm run
+stopping on
+.Dv SIGINT
+or
+.Dv SIGTERM ,
+and the usage printed by
+.Cm help .
+.It 1
+A runtime error, reported on standard error as
+.Dq denyd: message .
+For example an invalid configuration, one that is not owned by root, a daemon
+that cannot be reached, a refused ban, or
+.Cm unban
+of an address that is not banned.
+.Cm test
+also exits 1 when the rule does not exist or no line matches it.
+.It 2
+A usage error: an unknown command, a missing or extra argument, an unknown
+flag or an invalid
+.Fl for
+value.
+The usage goes to standard error.
+.El
+.Sh EXAMPLES
+Try a rule against a sample log:
+.Bd -literal -offset indent
+# denyd test nginx-auth-failures \e
+    /usr/share/doc/denyd/examples/testdata/nginx.log
+.Ed
+.Pp
+Ban an address for a day:
+.Bd -literal -offset indent
+# denyd ban -for 1d 203.0.113.9
+.Ed
+.Pp
+List the bans:
+.Bd -literal -offset indent
+# denyd bans
+.Ed
+.Pp
+Check each request to a Caddy site with
+.Nm
+before passing it to the app on port 8080.
+A 403 from
+.Nm
+goes back to the visitor, and a request goes to the app unchecked if
+.Nm
+cannot be reached.
+Behind a CDN, set Caddy's
+.Li trusted_proxies
+and
+.Li trusted_proxies_strict ,
+or
+.Li {client_ip}
+is not the visitor's address.
+.Bd -literal -offset indent
+example.com {
+	route {
+		reverse_proxy 127.0.0.1:9737 {
+			method GET
+			rewrite /check
+			header_up X-Denyd-IP {client_ip}
+			transport http {
+				dial_timeout 1s
+				response_header_timeout 1s
+			}
+			@allowed status 2xx
+			handle_response @allowed {
+				vars denyd_checked yes
+			}
+		}
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	handle_errors {
+		@unchecked not vars denyd_checked yes
+		reverse_proxy @unchecked 127.0.0.1:8080
+	}
+}
+.Ed
+.Sh SEE ALSO
+.Xr journalctl 1 ,
+.Xr systemd.service 5 ,
+.Xr nft 8
