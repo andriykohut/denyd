@@ -11,7 +11,7 @@ _denyd() {
 		return
 	fi
 	if ((COMP_CWORD == 1)); then
-		mapfile -t COMPREPLY < <(compgen -W 'run ban unban bans test help' -- "$cur")
+		mapfile -t COMPREPLY < <(compgen -W 'run ban unban bans why test help' -- "$cur")
 		return
 	fi
 	case ${COMP_WORDS[1]} in
