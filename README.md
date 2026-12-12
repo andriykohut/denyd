@@ -36,8 +36,10 @@ The installed config is a copy of [`examples/denyd.toml`](examples/denyd.toml).
 denyd refuses to start if the file is not owned by root or if group or others
 can write to it. Changes take effect when denyd restarts.
 
-- `dry_run = true`: log what would be banned or blocked and enforce nothing;
-  `/check` lets every visitor through. The installed config starts in dry-run.
+- `dry_run = true`: enforce nothing. denyd logs the bans it would make, and
+  `/check` lets every visitor through, counting those it would have turned
+  away in `denyd_checks_total{result="would_deny"}`. The installed config
+  starts in dry-run.
 - `forget_after`: how long an address must go without a ban before its next
   ban starts again at the first step of the ladder. Default `30d`.
 - `[http] listen`: where `/check`, `/bans` and `/metrics` are served. Default
@@ -120,9 +122,10 @@ visitor sent.
 
 The snippets below run on the same host as denyd, which listens on its default
 `127.0.0.1:9737`, in front of an app on `127.0.0.1:8080`. They fail open: when
-denyd is not running, or takes more than a second to answer, requests go
-through unchecked. Firewall bans stay in force while denyd is down. `listen`
-also takes `unix:/path/to/socket`; the socket is created with mode 0660.
+denyd is not running, or connecting to it or its answer takes more than a
+second, requests go through unchecked. Firewall bans stay in force while denyd
+is down. `listen` also takes `unix:/path/to/socket`; the socket is created with
+mode 0660.
 
 ### The visitor's address
 
@@ -132,14 +135,18 @@ passes to denyd, and writes to its access log, is the CDN's; if the CDN is in
 `[[never_block]]`, denyd warns about it. Replace `192.0.2.0/24` with the CDN's
 or load balancer's ranges.
 
-Caddy, in the global options block. Caddy's `{client_ip}` placeholder and the
-`request.client_ip` field of its JSON access log hold the visitor's address
-only with this setting:
+Caddy 2.8 or newer, in the global options block. Caddy's `{client_ip}`
+placeholder and the `request.client_ip` field of its JSON access log hold the
+visitor's address only with these settings. `trusted_proxies_strict` reads
+`X-Forwarded-For` from the right, past the trusted proxies; without it Caddy
+takes the leftmost value, which the visitor can set. Debian 12's packaged
+Caddy (2.6) is too old for it:
 
 ```caddy
 {
 	servers {
 		trusted_proxies static 192.0.2.0/24
+		trusted_proxies_strict
 	}
 }
 ```
@@ -162,6 +169,7 @@ example.com {
 			rewrite /check
 			header_up X-Denyd-IP {client_ip}
 			transport http {
+				dial_timeout 1s
 				response_header_timeout 1s
 			}
 			@allowed status 2xx
@@ -204,6 +212,7 @@ server {
         proxy_pass_request_body off;
         proxy_set_header Content-Length "";
         proxy_set_header X-Denyd-IP $remote_addr;
+        proxy_connect_timeout 1s;
         proxy_read_timeout 1s;
         error_page 502 503 504 = @denyd-down;
     }

@@ -22,6 +22,8 @@ nfpms:
     formats:
       - deb
       - rpm
+    dependencies:
+      - nftables
     contents:
       - src: packaging/denyd.service
         dst: /usr/lib/systemd/system/denyd.service

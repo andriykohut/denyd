@@ -1,7 +1,7 @@
 # Example values: set your own log paths, allow addresses and hosts.
 
-# Log what would be banned and blocked, and enforce nothing. Set it to false
-# once the logs show what you expect.
+# Enforce nothing: log the bans denyd would make, and let every visitor through
+# /check. Set it to false once the logs show what you expect.
 dry_run = true
 
 # How long an address goes without a new ban before denyd forgets its history and
@@ -55,6 +55,7 @@ ban    = ["1h", "1d", "1w"]
 notify = true
 
 # client_ip is the visitor only when Caddy's trusted_proxies lists your CDN.
+# Set trusted_proxies_strict too (Caddy 2.8+), or visitors can choose it.
 [[rule]]
 name   = "caddy-auth-failures"
 source = "/var/log/caddy/access.log"
