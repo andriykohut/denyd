@@ -55,6 +55,19 @@ func TestControlSocket(t *testing.T) {
 		t.Errorf("bans after unban = %+v, want none", resp)
 	}
 
+	// bans lists an IPv6 ban as its /64, and unban takes that back.
+	call(daemon.Request{Cmd: "ban", IP: "2001:db8:1:2::5"})
+	listed := call(daemon.Request{Cmd: "bans"}).Bans
+	if len(listed) != 1 || !strings.HasSuffix(listed[0].IP, "/64") {
+		t.Fatalf("bans after an IPv6 ban = %+v, want one /64", listed)
+	}
+	if resp := call(daemon.Request{Cmd: "unban", IP: listed[0].IP}); !resp.OK {
+		t.Errorf("unban %s = %+v, want OK", listed[0].IP, resp)
+	}
+	if resp := call(daemon.Request{Cmd: "ban", IP: "198.51.100.0/24"}); resp.OK || !strings.Contains(resp.Error, "give an address or an IPv6 /64") {
+		t.Errorf("ban of an IPv4 prefix = %+v, want a refusal", resp)
+	}
+
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)

@@ -126,7 +126,8 @@ func TestGuardedAddressesNeverBanned(t *testing.T) {
 }
 
 func TestManualBanAndUnban(t *testing.T) {
-	d, scripts := refreshed(t, false)
+	var logs bytes.Buffer
+	d, scripts := refreshedIn(t, t.TempDir(), false, slog.New(slog.NewTextHandler(&logs, nil)))
 	ip := netip.MustParseAddr("198.51.100.11")
 
 	permanent, err := d.BanIP(ip, 0, now)
@@ -171,6 +172,16 @@ func TestManualBanAndUnban(t *testing.T) {
 	}
 	if _, err := d.UnbanIP(ip, now); err == nil {
 		t.Error("UnbanIP of an address that is not banned succeeded")
+	}
+
+	for _, want := range []string{
+		"msg=ban ip=198.51.100.11 country=US rule=manual duration=permanent",
+		"msg=ban ip=198.51.100.11 country=US rule=manual duration=1h",
+		"msg=unban ip=198.51.100.11 rule=manual",
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs lack %q:\n%s", want, logs.String())
+		}
 	}
 }
 
@@ -225,5 +236,12 @@ func TestDryRunLogsWouldBan(t *testing.T) {
 	}
 	if bans := d.Bans(now); len(bans) != 1 {
 		t.Errorf("Bans = %+v, want the would-be ban", bans)
+	}
+
+	if _, err := d.UnbanIP(netip.MustParseAddr("203.0.113.9"), now); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "msg=would-unban ip=203.0.113.9 rule=ssh") {
+		t.Errorf("logs lack the would-unban line:\n%s", logs.String())
 	}
 }

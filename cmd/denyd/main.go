@@ -34,6 +34,11 @@ func main() {
 	if len(os.Args) < 2 {
 		usageExit()
 	}
+	switch os.Args[1] {
+	case "-h", "--help", "help":
+		fmt.Print(usage)
+		return
+	}
 	commands := map[string]func(args []string) error{
 		"run":   run,
 		"ban":   banIP,

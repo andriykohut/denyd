@@ -17,8 +17,8 @@ const (
 )
 
 // Request is a command for the control socket. Cmd is "ban", "unban" or "bans".
-// For is the ban length in the config's duration syntax ("1d"), empty for a
-// permanent ban.
+// IP is an address, or an IPv6 /64 as "bans" lists it. For is the ban length in
+// the config's duration syntax ("1d"), empty for a permanent ban.
 type Request struct {
 	Cmd string `json:"cmd"`
 	IP  string `json:"ip"`
@@ -87,7 +87,7 @@ func (d *Daemon) control(req Request, now time.Time) ([]BanView, error) {
 }
 
 func (d *Daemon) changeBan(req Request, now time.Time) ([]BanView, error) {
-	ip, err := netip.ParseAddr(req.IP)
+	ip, err := parseTarget(req.IP)
 	if err != nil {
 		return nil, err
 	}
@@ -108,12 +108,24 @@ func (d *Daemon) changeBan(req Request, now time.Time) ([]BanView, error) {
 	return []BanView{b}, nil
 }
 
+// parseTarget reads an address, or an IPv6 /64 prefix as "bans" lists it, which
+// it replaces by its network address: the same ban key.
+func parseTarget(s string) (netip.Addr, error) {
+	if ip, err := netip.ParseAddr(s); err == nil {
+		return ip, nil
+	}
+	if p, err := netip.ParsePrefix(s); err == nil && p.Addr().Is6() && p.Bits() == 64 {
+		return p.Masked().Addr(), nil
+	}
+	return netip.Addr{}, fmt.Errorf("%s: give an address or an IPv6 /64", s)
+}
+
 // Call sends req to the control socket at path and returns the daemon's
 // response. A response with OK false is not an error here.
 func Call(path string, req Request) (Response, error) {
 	conn, err := net.DialTimeout("unix", path, controlTimeout)
 	if err != nil {
-		return Response{}, fmt.Errorf("connect %s: %w", path, err)
+		return Response{}, err
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(controlTimeout))

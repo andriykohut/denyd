@@ -73,15 +73,19 @@ func (d *Daemon) applyBan(r config.Rule, b ban.Ban, now time.Time) {
 
 	v := d.view(b)
 	duration := config.FormatDuration(b.Expires.Sub(b.Since))
-	message := "ban"
-	if d.cfg.DryRun {
-		message = "would-ban"
-	}
-	d.log.Info(message, "ip", v.IP, "country", v.Country, "rule", v.Rule, "step", v.Step, "duration", duration)
+	d.logAction("ban", "ip", v.IP, "country", v.Country, "rule", v.Rule, "step", v.Step, "duration", duration)
 	d.metrics.ban(v.Rule, v.Country)
 	if r.Notify && !d.cfg.DryRun {
 		d.notify(banEvent(v, duration), now)
 	}
+}
+
+// logAction logs a ban or unban at Info, as "would-ban" or "would-unban" in dry-run.
+func (d *Daemon) logAction(action string, attrs ...any) {
+	if d.cfg.DryRun {
+		action = "would-" + action
+	}
+	d.log.Info(action, attrs...)
 }
 
 func banEvent(v BanView, duration string) notify.Event {
@@ -101,8 +105,9 @@ func banEvent(v BanView, duration string) notify.Event {
 
 // BanIP bans the range of ip for dur, or forever when dur is 0, replacing any
 // ban in force on it. It refuses a negative dur and allowlisted, never-block
-// and reserved addresses. When nft fails the ban is still recorded, and the
-// error is returned along with its view.
+// and reserved addresses. The ban is logged but never sent to the webhook. When
+// nft fails the ban is still recorded, and the error is returned along with its
+// view.
 func (d *Daemon) BanIP(ip netip.Addr, dur time.Duration, now time.Time) (BanView, error) {
 	ip = ip.Unmap()
 	if dur < 0 {
@@ -116,6 +121,12 @@ func (d *Daemon) BanIP(ip netip.Addr, dur time.Duration, now time.Time) (BanView
 	}
 	old, replacing := d.activeBan(ip, now)
 	b := d.engine.Ban(ip, dur, now)
+	v := d.view(b)
+	duration := "permanent"
+	if dur > 0 {
+		duration = config.FormatDuration(dur)
+	}
+	d.logAction("ban", "ip", v.IP, "country", v.Country, "rule", v.Rule, "duration", duration)
 
 	// Two scripts, because nft applies a script atomically and a delete of an
 	// element that is already gone would take the add down with it.
@@ -125,7 +136,7 @@ func (d *Daemon) BanIP(ip netip.Addr, dur time.Duration, now time.Time) (BanView
 	}
 	errs = append(errs, d.pushBans([]ban.Ban{b}, now))
 	d.saveState(now)
-	return d.view(b), errors.Join(errs...)
+	return v, errors.Join(errs...)
 }
 
 func (d *Daemon) activeBan(ip netip.Addr, now time.Time) (ban.Ban, bool) {
@@ -138,17 +149,19 @@ func (d *Daemon) activeBan(ip netip.Addr, now time.Time) (ban.Ban, bool) {
 	return active[i], true
 }
 
-// UnbanIP lifts the ban on the range of ip and returns it. It returns an error
-// when there is none.
+// UnbanIP lifts the ban on the range of ip, logs that and returns the ban. It
+// returns an error when there is none.
 func (d *Daemon) UnbanIP(ip netip.Addr, now time.Time) (BanView, error) {
 	ip = ip.Unmap()
 	b, ok := d.engine.Unban(ip)
 	if !ok {
 		return BanView{}, fmt.Errorf("%s is not banned", ip)
 	}
+	v := d.view(b)
+	d.logAction("unban", "ip", v.IP, "rule", v.Rule)
 	err := d.deleteBan(b, now)
 	d.saveState(now)
-	return d.view(b), err
+	return v, err
 }
 
 // pushBans adds added to the nft bans set, or every active ban while an earlier
