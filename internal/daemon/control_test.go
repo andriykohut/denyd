@@ -1,0 +1,103 @@
+package daemon_test
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/andriykohut/denyd/internal/daemon"
+)
+
+func TestControlSocket(t *testing.T) {
+	d, _ := refreshed(t, false)
+	path := filepath.Join(t.TempDir(), "c.sock")
+	go func() {
+		if err := d.ServeControl(t.Context(), path); err != nil {
+			t.Error(err)
+		}
+	}()
+	// The first call may come before the daemon is listening.
+	call := func(req daemon.Request) daemon.Response {
+		t.Helper()
+		for range 100 {
+			resp, err := daemon.Call(path, req)
+			if err == nil {
+				return resp
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("no answer on %s", path)
+		return daemon.Response{}
+	}
+
+	if resp := call(daemon.Request{Cmd: "ban", IP: "198.51.100.11", For: "1d"}); !resp.OK {
+		t.Fatalf("ban = %+v, want OK", resp)
+	}
+	resp := call(daemon.Request{Cmd: "bans"})
+	if len(resp.Bans) != 1 || resp.Bans[0].IP != "198.51.100.11" || resp.Bans[0].Rule != "manual" {
+		t.Errorf("bans = %+v, want the manual ban on 198.51.100.11", resp)
+	}
+
+	if resp := call(daemon.Request{Cmd: "ban", IP: "127.0.0.1"}); resp.OK || !strings.Contains(resp.Error, "reserved") {
+		t.Errorf("ban of 127.0.0.1 = %+v, want a refusal naming reserved", resp)
+	}
+
+	if resp := call(daemon.Request{Cmd: "unban", IP: "198.51.100.11"}); !resp.OK {
+		t.Fatalf("unban = %+v, want OK", resp)
+	}
+	if resp := call(daemon.Request{Cmd: "bans"}); len(resp.Bans) != 0 {
+		t.Errorf("bans after unban = %+v, want none", resp)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("socket mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+// A Unix socket peer has no host:port address, and /check trusts the
+// X-Denyd-IP header from such a peer.
+func TestCheckOverUnixSocket(t *testing.T) {
+	d, _ := refreshed(t, false)
+	ip := netip.MustParseAddr("198.51.100.11")
+	if _, err := d.BanIP(ip, time.Hour, now); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(t.TempDir(), "h.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: d.Handler()}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "unix", path)
+		},
+	}}
+	req, err := http.NewRequestWithContext(t.Context(), "GET", "http://denyd/check", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Denyd-IP", ip.String())
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("GET /check for a banned address over a Unix socket = %d, want 403", resp.StatusCode)
+	}
+}
