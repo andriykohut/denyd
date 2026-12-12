@@ -5,6 +5,11 @@ _denyd() {
 	local cur=${COMP_WORDS[COMP_CWORD]} flag='' args=0 i
 	COMPREPLY=()
 
+	# bash passes a redirection to this function as ordinary words.
+	if [[ ${COMP_WORDS[COMP_CWORD - 1]} == *[\<\>]* ]]; then
+		compopt -o default
+		return
+	fi
 	if ((COMP_CWORD == 1)); then
 		mapfile -t COMPREPLY < <(compgen -W 'run ban unban bans test help' -- "$cur")
 		return

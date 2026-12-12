@@ -2,7 +2,7 @@
 # zsh completion for denyd(8). It never runs denyd, so it works the same for
 # every user. Rule names and bans are left out, because only root can read them.
 
-local curcontext=$curcontext state
+local curcontext=$curcontext state ret=1
 local -a line commands=(
 	'run:run the daemon'
 	'ban:ban an address'
@@ -33,9 +33,10 @@ ban)
 	_arguments '-for[ban length, such as 12h or 1d]:length:()' '*:address:()'
 	;;
 test)
-	_arguments -C '-config[config file]:file:_files' '1:rule:()' '2:log file:->log' '*: :()' && return
+	_arguments -C '-config[config file]:file:_files' '1:rule:()' '2:log file:->log' '*: :()' && ret=0
 	if [[ $state == log ]]; then
-		_alternative 'files:log file:_files' 'stdin:standard input:((-\:"standard input"))'
+		_alternative 'files:log file:_files' 'stdin:standard input:((-\:"standard input"))' && ret=0
 	fi
+	return ret
 	;;
 esac
