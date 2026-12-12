@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
@@ -56,22 +57,24 @@ func (d *Daemon) serveMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Daemon) checkRequest(r *http.Request, now time.Time) Verdict {
+	// A Unix socket peer has no host:port address, and is trusted like loopback.
+	if peer, err := netip.ParseAddrPort(r.RemoteAddr); err == nil && !peer.Addr().Unmap().IsLoopback() {
+		text := fmt.Sprintf("/check ignored X-Denyd-IP from %s, which is neither loopback nor a Unix socket", peer.Addr())
+		d.openProblem(&d.requestProblems, "check-untrusted", text, now)
+		return allow("no-ip")
+	}
 	ip, ok := visitorIP(r)
 	if !ok {
-		d.openProblem(&d.requestProblems, "check-no-ip", "/check got no usable X-Denyd-IP header from a trusted proxy", now)
+		d.openProblem(&d.requestProblems, "check-no-ip", "/check got no usable X-Denyd-IP header from the proxy", now)
 		return allow("no-ip")
 	}
 	return d.Decide(ip, now)
 }
 
-// visitorIP returns the address in X-Denyd-IP if the request came from
-// loopback or a Unix socket, whose peers have no host:port address. A request
-// with several X-Denyd-IP values has none: a proxy that appends to the header
-// instead of replacing it would otherwise pass on one the visitor chose.
+// visitorIP returns the address in X-Denyd-IP. A request with several values
+// has none: a proxy that appends to the header instead of replacing it would
+// otherwise pass on one the visitor chose.
 func visitorIP(r *http.Request) (netip.Addr, bool) {
-	if peer, err := netip.ParseAddrPort(r.RemoteAddr); err == nil && !peer.Addr().Unmap().IsLoopback() {
-		return netip.Addr{}, false
-	}
 	values := r.Header.Values("X-Denyd-IP")
 	if len(values) != 1 {
 		return netip.Addr{}, false

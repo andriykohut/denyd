@@ -41,15 +41,15 @@ type listStat struct {
 // listStats keys the lists by their /metrics label: "countries" for the DB-IP
 // file, the URL for every other list.
 func (d *Daemon) listStats() map[string]listStat {
-	stats := map[string]listStat{"countries": statOf(&d.dbip)}
+	stats := map[string]listStat{"countries": statOf(&d.dbip, d.countries.Len())}
 	for _, s := range slices.Concat(d.blocklists, d.neverBlock) {
-		stats[s.name] = statOf(s)
+		stats[s.name] = statOf(s, len(s.ranges))
 	}
 	return stats
 }
 
-func statOf(s *source) listStat {
-	stat := listStat{entries: len(s.ranges)}
+func statOf(s *source, entries int) listStat {
+	stat := listStat{entries: entries}
 	if !s.updated.IsZero() {
 		stat.updated = s.updated.Unix()
 	}

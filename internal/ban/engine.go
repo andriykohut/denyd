@@ -122,15 +122,18 @@ func (e *Engine) Ban(ip netip.Addr, d time.Duration, now time.Time) Ban {
 }
 
 // Unban lifts the ban on ip's range and forgets its history, so the next
-// automatic ban starts at step 1. It reports whether there was a ban to lift.
+// automatic ban starts at step 1. It reports whether there was a ban to lift;
+// without one, it changes nothing.
 func (e *Engine) Unban(ip netip.Addr) (Ban, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	key := KeyOf(ip)
 	b, ok := e.bans[key]
-	delete(e.bans, key)
-	delete(e.history, key)
+	if ok {
+		delete(e.bans, key)
+		delete(e.history, key)
+	}
 	return b, ok
 }
 

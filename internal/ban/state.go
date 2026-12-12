@@ -3,6 +3,7 @@ package ban
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -40,7 +41,10 @@ func LoadState(path string) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	return st, json.Unmarshal(data, &st)
+	if err := json.Unmarshal(data, &st); err != nil {
+		return State{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return st, nil
 }
 
 // SaveState replaces the state file atomically, so a crash never leaves a

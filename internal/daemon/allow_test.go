@@ -14,7 +14,7 @@ import (
 	"github.com/andriykohut/denyd/internal/config"
 )
 
-func TestAllowHostnameKeptOnLookupFailure(t *testing.T) {
+func TestAllowHostnameRetriedAndKept(t *testing.T) {
 	cfg, err := config.Parse([]byte(`
 [allow]
 hostnames = ["home.example.net"]
@@ -42,25 +42,33 @@ block = ["XX"]
 	if err != nil {
 		t.Fatal(err)
 	}
+	ip := netip.MustParseAddr("203.0.113.50")
+	answers := []error{errors.New("no such host"), nil, errors.New("no such host")}
 	lookups := 0
 	d.lookup = func(context.Context, string) ([]netip.Addr, error) {
+		err := answers[lookups]
 		lookups++
-		if lookups > 1 {
-			return nil, errors.New("no such host")
+		if err != nil {
+			return nil, err
 		}
-		return []netip.Addr{netip.MustParseAddr("203.0.113.50")}, nil
+		return []netip.Addr{ip}, nil
 	}
-	ip := netip.MustParseAddr("203.0.113.50")
 
-	for _, at := range []time.Time{t0, t0.Add(6 * time.Minute)} {
+	// Unresolved, the name is tried again on the next pass; once resolved, its
+	// address survives a failed lookup.
+	for _, step := range []struct {
+		at     time.Duration
+		reason string
+	}{{0, "country:XX"}, {time.Minute, "allowlist"}, {2 * time.Minute, "allowlist"}, {7 * time.Minute, "allowlist"}} {
+		at := t0.Add(step.at)
 		if err := d.Refresh(t.Context(), at); err != nil {
 			t.Fatal(err)
 		}
-		if got := d.Decide(ip, at); !got.Allow || got.Reason != "allowlist" {
-			t.Errorf("at %s: Decide = %+v, want allow \"allowlist\"", at.Sub(t0), got)
+		if got := d.Decide(ip, at); got.Reason != step.reason {
+			t.Errorf("at %s: Decide = %+v, want reason %q", step.at, got, step.reason)
 		}
 	}
-	if lookups != 2 {
-		t.Errorf("lookup ran %d times, want 2", lookups)
+	if lookups != 3 {
+		t.Errorf("lookup ran %d times, want 3", lookups)
 	}
 }

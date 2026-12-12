@@ -43,10 +43,10 @@ func TestLogLinesBanAndAreVisible(t *testing.T) {
 	stateDir := t.TempDir()
 	d, scripts := refreshedIn(t, stateDir, false, nil)
 
-	bannedBySSH(d, "203.0.113.9")
+	bannedBySSH(d, "198.51.100.9")
 
-	if !hasScript(*scripts, "203.0.113.9 timeout 3600s") {
-		t.Errorf("nft scripts %q do not ban 203.0.113.9 for an hour", *scripts)
+	if !hasScript(*scripts, "198.51.100.9 timeout 3600s") {
+		t.Errorf("nft scripts %q do not ban 198.51.100.9 for an hour", *scripts)
 	}
 
 	var bans []daemon.BanView
@@ -56,13 +56,13 @@ func TestLogLinesBanAndAreVisible(t *testing.T) {
 	if len(bans) != 1 {
 		t.Fatalf("/bans listed %+v, want one ban", bans)
 	}
-	if b := bans[0]; b.IP != "203.0.113.9" || b.Country != "XX" || b.Rule != "ssh" || b.Step != 1 || b.Expires.Sub(b.Since) != time.Hour {
-		t.Errorf("/bans listed %+v, want 203.0.113.9 (XX) banned by ssh at step 1 for 1h", b)
+	if b := bans[0]; b.IP != "198.51.100.9" || b.Country != "US" || b.Rule != "ssh" || b.Step != 1 || b.Expires.Sub(b.Since) != time.Hour {
+		t.Errorf("/bans listed %+v, want 198.51.100.9 (US) banned by ssh at step 1 for 1h", b)
 	}
 
 	metrics := get(d, "/metrics")
 	for _, want := range []string{
-		`denyd_bans_total{rule="ssh",country="XX"} 1`,
+		`denyd_bans_total{rule="ssh",country="US"} 1`,
 		`denyd_rule_hits_total{rule="ssh"} 2`,
 		"denyd_active_bans 1",
 	} {
@@ -75,11 +75,11 @@ func TestLogLinesBanAndAreVisible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(st.Bans) != 1 || st.Bans[0].Key != netip.MustParsePrefix("203.0.113.9/32") {
-		t.Errorf("state.json holds %+v, want the ban on 203.0.113.9", st.Bans)
+	if len(st.Bans) != 1 || st.Bans[0].Key != netip.MustParsePrefix("198.51.100.9/32") {
+		t.Errorf("state.json holds %+v, want the ban on 198.51.100.9", st.Bans)
 	}
 
-	if got := d.Decide(netip.MustParseAddr("203.0.113.9"), now); got.Allow || got.Reason != "banned" {
+	if got := d.Decide(netip.MustParseAddr("198.51.100.9"), now); got.Allow || got.Reason != "banned" {
 		t.Errorf("Decide = %+v, want a deny with reason banned", got)
 	}
 }
@@ -87,13 +87,13 @@ func TestLogLinesBanAndAreVisible(t *testing.T) {
 func TestBanSurvivesRestart(t *testing.T) {
 	stateDir := t.TempDir()
 	d, _ := refreshedIn(t, stateDir, false, nil)
-	bannedBySSH(d, "203.0.113.9")
+	bannedBySSH(d, "198.51.100.9")
 
 	restarted := newDaemonIn(t, stateDir, false, func(string) error { return nil }, nil)
 
 	bans := restarted.Bans(now)
-	if len(bans) != 1 || bans[0].IP != "203.0.113.9" {
-		t.Errorf("Bans after a restart = %+v, want the ban on 203.0.113.9", bans)
+	if len(bans) != 1 || bans[0].IP != "198.51.100.9" {
+		t.Errorf("Bans after a restart = %+v, want the ban on 198.51.100.9", bans)
 	}
 }
 
@@ -116,6 +116,8 @@ func TestGuardedAddressesNeverBanned(t *testing.T) {
 			t.Errorf("BanIP(%s) = %v, want an error naming %q", tt.ip, err, tt.reason)
 		}
 	}
+	// A blocked country already keeps this address out, so its lines do not count.
+	bannedBySSH(d, "203.0.113.9")
 
 	if bans := d.Bans(now); len(bans) != 0 {
 		t.Errorf("Bans = %+v, want none", bans)
@@ -200,9 +202,15 @@ func TestFailedBanPushIsRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bannedBySSH(d, "203.0.113.9")
+	bannedBySSH(d, "198.51.100.9")
 	if !strings.Contains(logs.String(), "Problem: nft bans set") {
 		t.Fatalf("the failed push opened no problem:\n%s", logs.String())
+	}
+	if _, err := d.UnbanIP(netip.MustParseAddr("198.51.100.9"), now); err == nil {
+		t.Error("UnbanIP succeeded while nft is down")
+	}
+	if bans := d.Bans(now); len(bans) != 1 {
+		t.Errorf("Bans after a failed UnbanIP = %+v, want the ban kept", bans)
 	}
 
 	bansDown = false
@@ -210,7 +218,7 @@ func TestFailedBanPushIsRetried(t *testing.T) {
 	if err := d.Refresh(t.Context(), now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if !hasScript(scripts, "203.0.113.9 timeout") {
+	if !hasScript(scripts, "198.51.100.9 timeout") {
 		t.Errorf("Refresh ran %q, which does not push the ban again", scripts)
 	}
 	if !strings.Contains(logs.String(), "Resolved: nft bans set") {
@@ -223,9 +231,9 @@ func TestDryRunLogsWouldBan(t *testing.T) {
 	var logs bytes.Buffer
 	d, scripts := refreshedIn(t, stateDir, true, slog.New(slog.NewTextHandler(&logs, nil)))
 
-	bannedBySSH(d, "203.0.113.9")
+	bannedBySSH(d, "198.51.100.9")
 
-	if !strings.Contains(logs.String(), "msg=would-ban ip=203.0.113.9 country=XX rule=ssh step=1 duration=1h") {
+	if !strings.Contains(logs.String(), "msg=would-ban ip=198.51.100.9 country=US rule=ssh step=1 duration=1h") {
 		t.Errorf("logs lack the would-ban line:\n%s", logs.String())
 	}
 	if len(*scripts) != 0 {
@@ -238,10 +246,10 @@ func TestDryRunLogsWouldBan(t *testing.T) {
 		t.Errorf("Bans = %+v, want the would-be ban", bans)
 	}
 
-	if _, err := d.UnbanIP(netip.MustParseAddr("203.0.113.9"), now); err != nil {
+	if _, err := d.UnbanIP(netip.MustParseAddr("198.51.100.9"), now); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(logs.String(), "msg=would-unban ip=203.0.113.9 rule=ssh") {
+	if !strings.Contains(logs.String(), "msg=would-unban ip=198.51.100.9 rule=ssh") {
 		t.Errorf("logs lack the would-unban line:\n%s", logs.String())
 	}
 }

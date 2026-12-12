@@ -19,6 +19,7 @@ import (
 	"github.com/andriykohut/denyd/internal/ban"
 	"github.com/andriykohut/denyd/internal/config"
 	"github.com/andriykohut/denyd/internal/match"
+	"github.com/andriykohut/denyd/internal/netlist"
 	"github.com/andriykohut/denyd/internal/notify"
 )
 
@@ -72,7 +73,12 @@ type Daemon struct {
 
 	snap atomic.Pointer[snapshot]
 
-	dbip       source
+	dbip source
+	// countries is the lookup table of the country file in use, and
+	// blockedCountries its ranges in the blocked countries.
+	countries        *netlist.Table
+	blockedCountries []netlist.Range
+
 	blocklists []*source
 	neverBlock []*source
 	hosts      []*source
@@ -107,6 +113,7 @@ func New(o Options) (*Daemon, error) {
 		rules:      rules,
 		lookup:     lookupHost,
 		dbip:       source{name: "db-ip", every: dbipEvery},
+		countries:  netlist.NewTable(nil),
 		blocklists: listSources(cfg.Blocklists),
 		neverBlock: listSources(cfg.NeverBlock),
 	}

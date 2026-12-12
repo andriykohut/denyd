@@ -45,7 +45,7 @@ type source struct {
 	attempted time.Time
 	updated   time.Time // of the last attempt that succeeded
 	failures  int
-	ranges    []netlist.Range
+	ranges    []netlist.Range // nil for the country file, which Daemon.countries holds
 }
 
 func (s *source) due(now time.Time) bool {
@@ -87,11 +87,12 @@ func tableLookup(t *netlist.Table, ip netip.Addr) (string, bool) {
 
 // Refresh makes one pass over every source that is due at now: the country
 // file daily, each list on its own interval and allowlist hostnames every five
-// minutes. It then rebuilds the lookup tables and nftables sets of each side
-// (block: country file and blocklists; allow: addresses, hostnames and
-// never-block lists) that had a source attempted or whose last nft push failed,
-// and of both on the first pass. It also pushes the active bans again when the
-// last push of a ban failed.
+// minutes, or on every pass until they first resolve. It then rebuilds the
+// lookup tables and nftables sets of each side (block: country file and
+// blocklists; allow: addresses, hostnames and never-block lists) that had a
+// download attempted or a hostname resolved, or whose last nft push failed, and
+// of both on the first pass. It also pushes the active bans again when the last
+// push of a ban failed.
 //
 // A source that fails keeps its previous ranges, and a failure never stops the
 // rest of the pass. Refresh returns all failures joined, except hostnames that
@@ -101,14 +102,14 @@ func (d *Daemon) Refresh(ctx context.Context, now time.Time) error {
 	countriesTried, countriesErr := d.refreshCountries(ctx, now)
 	blocklistsTried, blocklistsErr := d.refreshLists(ctx, now, d.blocklists)
 	neverBlockTried, neverBlockErr := d.refreshLists(ctx, now, d.neverBlock)
-	hostsTried := d.resolveHosts(ctx, now)
+	hostsResolved := d.resolveHosts(ctx, now)
 	errs := []error{countriesErr, blocklistsErr, neverBlockErr}
 
 	next := *d.snap.Load()
 	if countriesTried || blocklistsTried || d.blockPushFailed || next.countries == nil {
 		errs = append(errs, d.rebuildBlock(&next, now))
 	}
-	if neverBlockTried || hostsTried || d.allowPushFailed || next.allow == nil {
+	if neverBlockTried || hostsResolved || d.allowPushFailed || next.allow == nil {
 		errs = append(errs, d.rebuildAllow(&next, now))
 	}
 	errs = append(errs, d.pushBans(nil, now))
@@ -117,6 +118,11 @@ func (d *Daemon) Refresh(ctx context.Context, now time.Time) error {
 	return errors.Join(errs...)
 }
 
+// refreshCountries loads this month's country file, downloading it when it is
+// missing, and then deletes the files of earlier months. A file with fewer than
+// half the ranges of the one in use is a failure and is deleted, so that the
+// next pass downloads it again. Until a file has loaded, a failure falls back to
+// the newest file of an earlier month.
 func (d *Daemon) refreshCountries(ctx context.Context, now time.Time) (bool, error) {
 	if !d.dbip.due(now) {
 		return false, nil
@@ -125,22 +131,39 @@ func (d *Daemon) refreshCountries(ctx context.Context, now time.Time) (bool, err
 	older := d.olderCountryFiles(current)
 	// An interval of 0 downloads only when this month's file is missing.
 	ranges, err := netlist.Refresh(ctx, d.client, netlist.DBIPURL(now), current, 0, netlist.ParseDBIP)
-	if err == nil && len(ranges) == 0 {
-		err = errors.New("no ranges in " + filepath.Base(current))
+	if loaded := d.countries.Len(); err == nil && 2*len(ranges) < loaded {
+		err = errors.Join(fmt.Errorf("%s has %d ranges, the file in use has %d", filepath.Base(current), len(ranges), loaded), os.Remove(current))
 	}
 	if err == nil {
-		return true, errors.Join(d.record(&d.dbip, ranges, nil, now), removeFiles(older))
+		d.loadCountries(ranges)
+		return true, errors.Join(d.record(&d.dbip, nil, now), removeFiles(older))
 	}
 	err = fmt.Errorf("db-ip: %w", err)
-	if len(older) > 0 {
+	if d.countries.Len() == 0 && len(older) > 0 {
 		newest := older[len(older)-1]
-		var fallbackErr error
-		ranges, fallbackErr = netlist.Refresh(ctx, d.client, "", newest, 0, netlist.ParseDBIP)
+		fallback, fallbackErr := netlist.Refresh(ctx, d.client, "", newest, 0, netlist.ParseDBIP)
 		if fallbackErr != nil {
 			err = errors.Join(err, fmt.Errorf("db-ip %s: %w", filepath.Base(newest), fallbackErr))
 		}
+		if len(fallback) > 0 {
+			d.loadCountries(fallback)
+		}
 	}
-	return true, d.record(&d.dbip, ranges, err, now)
+	return true, d.record(&d.dbip, err, now)
+}
+
+// loadCountries keeps the lookup table of rows and the rows of the blocked
+// countries, without reserved space. The rows themselves are not kept: they take
+// several times the memory of the table.
+func (d *Daemon) loadCountries(rows []netlist.Range) {
+	var blocked []netlist.Range
+	for _, r := range rows {
+		if slices.Contains(d.cfg.Countries.Block, r.Label) {
+			blocked = append(blocked, r)
+		}
+	}
+	d.countries = netlist.NewTable(rows)
+	d.blockedCountries = netlist.StripReserved(blocked)
 }
 
 func removeFiles(files []string) error {
@@ -169,10 +192,11 @@ func (d *Daemon) refreshLists(ctx context.Context, now time.Time, lists []*sourc
 		sum := sha256.Sum256([]byte(s.name))
 		path := filepath.Join(d.stateDir, "lists", fmt.Sprintf("%x.txt", sum[:8]))
 		ranges, err := netlist.Refresh(ctx, d.client, s.name, path, s.every, parseList)
-		if err != nil {
-			err = fmt.Errorf("list %s: %w", s.name, err)
+		// A failure that loaded nothing keeps the previous ranges.
+		if err == nil || len(ranges) > 0 {
+			s.ranges = ranges
 		}
-		errs = append(errs, d.record(s, ranges, err, now))
+		errs = append(errs, d.record(s, err, now))
 	}
 	return tried, errors.Join(errs...)
 }
@@ -181,12 +205,8 @@ func parseList(r io.Reader) ([]netlist.Range, error) { return netlist.ParseList(
 
 // record stores the outcome of an attempt on s. The third failure in a row
 // opens the problem "download:<name>" and the next success closes it.
-func (d *Daemon) record(s *source, ranges []netlist.Range, err error, now time.Time) error {
+func (d *Daemon) record(s *source, err error, now time.Time) error {
 	s.attempted = now
-	// A failure that loaded nothing keeps the previous ranges.
-	if err == nil || len(ranges) > 0 {
-		s.ranges = ranges
-	}
 	key := "download:" + s.name
 	if err == nil {
 		s.failures = 0
@@ -201,22 +221,30 @@ func (d *Daemon) record(s *source, ranges []netlist.Range, err error, now time.T
 	return err
 }
 
+// resolveHosts looks up the allowlist hostnames that are due, and on every pass
+// those that have never resolved, whose failures are logged only when due. It
+// reports whether any hostname resolved.
 func (d *Daemon) resolveHosts(ctx context.Context, now time.Time) bool {
-	var tried bool
+	var resolved bool
 	for _, s := range d.hosts {
-		if !s.due(now) {
+		due := s.due(now)
+		if !due && !s.updated.IsZero() {
 			continue
 		}
-		tried = true
-		s.attempted = now
+		if due {
+			s.attempted = now
+		}
 		addrs, err := d.resolve(ctx, s.name)
 		if err != nil {
-			d.log.Warn("resolve allowlist hostname, keeping its previous addresses", "host", s.name, "err", err)
+			if due {
+				d.log.Warn("resolve allowlist hostname, keeping its previous addresses", "host", s.name, "err", err)
+			}
 			continue
 		}
-		s.ranges = addrs
+		s.ranges, s.updated = addrs, now
+		resolved = true
 	}
-	return tried
+	return resolved
 }
 
 func (d *Daemon) resolve(ctx context.Context, host string) ([]netlist.Range, error) {
@@ -225,7 +253,7 @@ func (d *Daemon) resolve(ctx context.Context, host string) ([]netlist.Range, err
 	addrs, err := d.lookup(ctx, host)
 	ranges := make([]netlist.Range, len(addrs))
 	for i, addr := range addrs {
-		addr = addr.Unmap()
+		addr = addr.Unmap().WithZone("")
 		ranges[i] = netlist.Range{From: addr, To: addr}
 	}
 	return ranges, err
@@ -233,26 +261,15 @@ func (d *Daemon) resolve(ctx context.Context, host string) ([]netlist.Range, err
 
 func (d *Daemon) rebuildBlock(next *snapshot, now time.Time) error {
 	blocklists := netlist.StripReserved(netlist.Merge(rangesOf(d.blocklists)))
-	countries := netlist.StripReserved(d.blockedCountryRanges())
-	next.countries = netlist.NewTable(d.dbip.ranges)
+	next.countries = d.countries
 	next.blocklist = netlist.NewTable(blocklists)
-	err := d.replaceSet("block", append(countries, blocklists...), now)
+	err := d.replaceSet("block", slices.Concat(d.blockedCountries, blocklists), now)
 	d.blockPushFailed = err != nil
 	return err
 }
 
 func (d *Daemon) replaceSet(name string, rs []netlist.Range, now time.Time) error {
 	return d.runNft(name, nft.ReplaceSet(name, rs), now)
-}
-
-func (d *Daemon) blockedCountryRanges() []netlist.Range {
-	var blocked []netlist.Range
-	for _, r := range d.dbip.ranges {
-		if slices.Contains(d.cfg.Countries.Block, r.Label) {
-			blocked = append(blocked, r)
-		}
-	}
-	return blocked
 }
 
 func (d *Daemon) rebuildAllow(next *snapshot, now time.Time) error {
@@ -305,11 +322,20 @@ func (d *Daemon) verdict(ip netip.Addr, now time.Time) Verdict {
 	if d.engine.Banned(ip, now) {
 		return deny("banned")
 	}
-	if country, ok := tableLookup(s.countries, ip); ok && slices.Contains(d.cfg.Countries.Block, country) {
-		return deny("country:" + country)
-	}
-	if _, ok := tableLookup(s.blocklist, ip); ok {
-		return deny("blocklist")
+	if reason := d.listed(s, ip); reason != "" {
+		return deny(reason)
 	}
 	return allow("ok")
+}
+
+// listed returns "country:<CC>" when ip is in a blocked country, "blocklist"
+// when a blocklist holds it, and "" otherwise.
+func (d *Daemon) listed(s *snapshot, ip netip.Addr) string {
+	if country, ok := tableLookup(s.countries, ip); ok && slices.Contains(d.cfg.Countries.Block, country) {
+		return "country:" + country
+	}
+	if _, ok := tableLookup(s.blocklist, ip); ok {
+		return "blocklist"
+	}
+	return ""
 }

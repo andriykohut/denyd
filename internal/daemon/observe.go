@@ -29,10 +29,11 @@ type BanView struct {
 
 // Observe feeds one record from source, "journald" or a log file path, to the
 // rules that read it. A matched address that is allowlisted, never-block or
-// reserved is never banned. A hit that reaches a rule's threshold bans the
-// address in nftables and in the state file, and tells the webhook if the rule
-// asks for it. In dry-run the ban is only logged, counted and listed by Bans,
-// and the webhook hears nothing.
+// reserved is never banned, and one that a blocked country or a blocklist
+// already keeps out does not count. A hit that reaches a rule's threshold bans
+// the address in nftables and in the state file, and tells the webhook if the
+// rule asks for it. In dry-run the ban is only logged, counted and listed by
+// Bans, and the webhook hears nothing.
 func (d *Daemon) Observe(source string, raw []byte, now time.Time) {
 	line := match.Parse(raw)
 	for _, r := range d.rules[source] {
@@ -50,11 +51,13 @@ func (d *Daemon) Observe(source string, raw []byte, now time.Time) {
 	}
 }
 
-// guarded reports whether ip is exempt from bans. Never-block and reserved
-// addresses are logged, because a rule matching one points to a misconfigured
-// rule or proxy.
+// guarded reports whether a hit from ip must not count: ip is exempt from bans,
+// or a blocked country or a blocklist already keeps it out, so its lines record
+// denyd's own refusals. Never-block and reserved addresses are logged, because a
+// rule matching one points to a misconfigured rule or proxy.
 func (d *Daemon) guarded(rule string, ip netip.Addr, now time.Time) bool {
-	reason := d.snap.Load().exemption(ip)
+	s := d.snap.Load()
+	reason := s.exemption(ip)
 	switch reason {
 	case "never-block":
 		d.log.Warn("not banning a never-block address", "rule", rule, "ip", ip)
@@ -63,7 +66,7 @@ func (d *Daemon) guarded(rule string, ip netip.Addr, now time.Time) bool {
 	case "reserved":
 		d.log.Warn("not banning a reserved address", "rule", rule, "ip", ip)
 	}
-	return reason != ""
+	return reason != "" || d.listed(s, ip) != ""
 }
 
 func (d *Daemon) applyBan(r config.Rule, b ban.Ban, now time.Time) {
@@ -150,18 +153,22 @@ func (d *Daemon) activeBan(ip netip.Addr, now time.Time) (ban.Ban, bool) {
 }
 
 // UnbanIP lifts the ban on the range of ip, logs that and returns the ban. It
-// returns an error when there is none.
+// returns an error when there is none, and when nft fails to remove it, in
+// which case the ban stays in force and recorded.
 func (d *Daemon) UnbanIP(ip netip.Addr, now time.Time) (BanView, error) {
 	ip = ip.Unmap()
-	b, ok := d.engine.Unban(ip)
+	b, ok := d.activeBan(ip, now)
 	if !ok {
 		return BanView{}, fmt.Errorf("%s is not banned", ip)
 	}
+	if err := d.deleteBan(b, now); err != nil {
+		return BanView{}, err
+	}
+	d.engine.Unban(ip)
 	v := d.view(b)
 	d.logAction("unban", "ip", v.IP, "rule", v.Rule)
-	err := d.deleteBan(b, now)
 	d.saveState(now)
-	return v, err
+	return v, nil
 }
 
 // pushBans adds added to the nft bans set, or every active ban while an earlier
@@ -219,8 +226,8 @@ func (d *Daemon) view(b ban.Ban) BanView {
 }
 
 // saveState writes the bans and ban history to the state file, except in
-// dry-run. A failure is logged and otherwise ignored: the bans stay in force
-// until the daemon restarts.
+// dry-run. A failure opens the problem "state", which the next successful save
+// closes; the bans stay in force until the daemon restarts.
 func (d *Daemon) saveState(now time.Time) {
 	if d.cfg.DryRun {
 		return
@@ -228,6 +235,8 @@ func (d *Daemon) saveState(now time.Time) {
 	d.saveMu.Lock()
 	defer d.saveMu.Unlock()
 	if err := ban.SaveState(filepath.Join(d.stateDir, stateFile), d.engine.State(now)); err != nil {
-		d.log.Error("save state", "err", err)
+		d.openProblem(&d.problems, "state", fmt.Sprintf("save state: %v; bans will not survive a restart", err), now)
+		return
 	}
+	d.closeProblem(&d.problems, "state", now)
 }

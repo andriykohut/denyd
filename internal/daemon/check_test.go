@@ -55,7 +55,7 @@ func newDaemon(t *testing.T, dryRun bool, runNft func(script string) error, logg
 
 func newDaemonIn(t *testing.T, stateDir string, dryRun bool, runNft func(script string) error, logger *slog.Logger) *daemon.Daemon {
 	t.Helper()
-	writeCountryFile(t, stateDir)
+	writeCountryFile(t, countryFile(stateDir, now), dbipRows)
 	bodies := map[string]string{"/block": "192.0.2.0/25\n", "/never": "192.0.2.128/25\n"}
 	lists := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, bodies[r.URL.Path])
@@ -93,14 +93,18 @@ notify = true
 	return d
 }
 
-func writeCountryFile(t *testing.T, stateDir string) {
+func countryFile(stateDir string, month time.Time) string {
+	return filepath.Join(stateDir, "dbip-country-lite-"+month.UTC().Format("2006-01")+".csv.gz")
+}
+
+func writeCountryFile(t *testing.T, path, rows string) {
 	t.Helper()
-	f, err := os.Create(filepath.Join(stateDir, "dbip-country-lite-"+now.UTC().Format("2006-01")+".csv.gz"))
+	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	zw := gzip.NewWriter(f)
-	fmt.Fprint(zw, dbipRows)
+	fmt.Fprint(zw, rows)
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +143,31 @@ func TestDecide(t *testing.T) {
 		if !slices.Contains(*scripts, want) {
 			t.Errorf("nft scripts %q lack %q", *scripts, want)
 		}
+	}
+}
+
+func TestShrunkCountryFileIsRefused(t *testing.T) {
+	stateDir := t.TempDir()
+	d := newDaemonIn(t, stateDir, false, func(string) error { return nil }, nil)
+	writeCountryFile(t, countryFile(stateDir, now), dbipRows+"192.0.2.0,192.0.2.255,US\n")
+	if err := d.Refresh(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+
+	later := now.AddDate(0, 1, 0)
+	shrunk := countryFile(stateDir, later)
+	writeCountryFile(t, shrunk, "198.51.100.0,198.51.100.255,US\n")
+	if err := d.Refresh(t.Context(), later); err == nil || !strings.Contains(err.Error(), "db-ip") {
+		t.Errorf("Refresh = %v, want a db-ip error", err)
+	}
+	if got := d.Decide(netip.MustParseAddr("203.0.113.9"), later); got.Reason != "country:XX" {
+		t.Errorf("Decide = %+v, want the earlier file's country:XX", got)
+	}
+	if _, err := os.Stat(shrunk); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the shrunk file is still there (stat error: %v)", err)
+	}
+	if _, err := os.Stat(countryFile(stateDir, now)); err != nil {
+		t.Errorf("the file in use was removed: %v", err)
 	}
 }
 
