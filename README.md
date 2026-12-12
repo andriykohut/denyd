@@ -100,7 +100,7 @@ the hits per address, marking those that reach the rule's `hits`. It ignores
 
 For a journald rule, pipe the journal in as JSON:
 
-    sudo journalctl -u ssh -o json | sudo denyd test ssh-failed-password -
+    sudo journalctl -u ssh -o json | sudo denyd test ssh-failed-login -
 
 ### Start in dry-run
 

@@ -43,12 +43,14 @@ url = "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol
 # [notify]
 # url = "https://ntfy.example.net/denyd"
 
+# Counts connections that end before login, with keys or passwords. The address
+# is the last one on the line, so a username cannot name someone else's.
 # The unit is ssh.service on Debian and Ubuntu, sshd.service on RHEL and Fedora.
 [[rule]]
-name   = "ssh-failed-password"
+name   = "ssh-failed-login"
 source = "journald"
 unit   = "ssh.service"
-regex  = 'Failed password for .* from (?P<ip>\S+)'
+regex  = '^(?:Connection closed by|Disconnected from) (?:invalid|authenticating) user .* (?P<ip>\S+) port \d+ \[preauth\]$'
 hits   = 5
 within = "10m"
 ban    = ["1h", "1d", "1w"]
