@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/andriykohut/denyd/internal/config"
 	"github.com/andriykohut/denyd/internal/daemon"
@@ -20,6 +21,10 @@ const (
 	defaultConfig = "/etc/denyd/denyd.toml"
 	stateDir      = "/var/lib/denyd"
 	controlSocket = "/run/denyd/control.sock"
+
+	// dbipCredit goes to stderr with any output that shows a country, as DB-IP's
+	// licence asks.
+	dbipCredit = "IP geolocation by DB-IP"
 )
 
 const usage = `usage: denyd <command> [arguments]
@@ -28,6 +33,7 @@ const usage = `usage: denyd <command> [arguments]
   ban <ip> [-for 1d]      ban an address, for good unless -for is given
   unban <ip>              lift a ban
   bans                    list the bans in force
+  why <ip>                say whether an address is blocked, and why
   test [-config file] <rule> <file|->
                           show what a rule matches in a log, - for stdin
 `
@@ -46,6 +52,7 @@ func main() {
 		"ban":   banIP,
 		"unban": unbanIP,
 		"bans":  listBans,
+		"why":   why,
 		"test":  testRule,
 	}
 	command, ok := commands[os.Args[1]]
@@ -161,7 +168,7 @@ func listBans(args []string) error {
 			country = "-"
 		}
 		if !b.Expires.IsZero() {
-			expires = b.Expires.Local().Format("2006-01-02 15:04:05")
+			expires = localTime(b.Expires)
 		}
 		fmt.Fprintf(table, "%s\t%s\t%s\t%d\t%s\n", b.IP, country, b.Rule, b.Step, expires)
 	}
@@ -169,10 +176,12 @@ func listBans(args []string) error {
 		return err
 	}
 	if len(resp.Bans) > 0 {
-		fmt.Fprintln(os.Stderr, "IP geolocation by DB-IP")
+		fmt.Fprintln(os.Stderr, dbipCredit)
 	}
 	return nil
 }
+
+func localTime(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") }
 
 func call(req daemon.Request) (daemon.Response, error) {
 	resp, err := daemon.Call(controlSocket, req)

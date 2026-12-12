@@ -8,6 +8,7 @@ local -a line commands=(
 	'ban:ban an address'
 	'unban:lift a ban'
 	'bans:list the bans in force'
+	'why:say whether an address is blocked, and why'
 	'test:show what a rule matches in a log'
 	'help:print the usage'
 )

@@ -18,6 +18,9 @@
 .Nm
 .Cm bans
 .Nm
+.Cm why
+.Ar address
+.Nm
 .Cm test
 .Op Fl config Ar file
 .Ar rule
@@ -75,9 +78,10 @@ recur.
 .Sh COMMANDS
 Flags may come before, between or after a command's arguments.
 .Cm ban ,
-.Cm unban
-and
+.Cm unban ,
 .Cm bans
+and
+.Cm why
 talk to the running daemon through its control socket, which only root can
 open.
 .Ql denyd help ,
@@ -178,6 +182,49 @@ The table goes to standard output.
 When there is at least one ban, the line
 .Dq IP geolocation by DB-IP ,
 the credit for the country data, goes to standard error.
+.It Cm why Ar address
+Say whether
+.Ar address
+is blocked, and why.
+.Ar address
+is an IPv4 or IPv6 address; a prefix is refused.
+.Pp
+The first line is the verdict.
+Each reason to block the address follows on an indented line of its own.
+All of them are listed, because lifting a ban does not let an address in while
+another reason remains:
+.Pp
+.Bl -bullet -compact -offset indent
+.It
+A ban, with the name of the rule or
+.Li manual ,
+when it began, when it ends, and its step, as for
+.Cm bans .
+An IPv6 address is banned with its /64, which is then shown, so another address
+in it may have caused the ban.
+.It
+A blocked country, with its code.
+.It
+A blocklist, with its URL, once for each list that holds the address.
+.El
+.Pp
+For an address that is allowlisted, never-block, private or reserved, or the
+server's own, the verdict says so and that it is not blocked, and the reasons
+listed are the ones this overrides.
+In dry-run the verdict is that the address would be blocked.
+.Pp
+.Cm why
+changes nothing and, unlike
+.Li /check ,
+reports no problem when asked about a never-block address.
+It answers from what the daemon holds.
+While
+.Xr nft 8
+commands fail, which is reported as a problem, the firewall may differ.
+.Pp
+When a country is shown, the line
+.Dq IP geolocation by DB-IP
+goes to standard error.
 .It Cm test Oo Fl config Ar file Oc Ar rule Ar file | Fl
 Show what the rule named
 .Ar rule
@@ -679,9 +726,10 @@ When a new month's country file has loaded, the older ones are removed.
 .It Pa /run/denyd/control.sock
 The control socket of
 .Cm ban ,
-.Cm unban
+.Cm unban ,
+.Cm bans
 and
-.Cm bans ,
+.Cm why ,
 with mode 0600.
 .It Pa /usr/lib/systemd/system/denyd.service
 The systemd unit, which the package installs but does not enable.
@@ -702,8 +750,11 @@ stopping on
 .Dv SIGINT
 or
 .Dv SIGTERM ,
-and the usage printed by
-.Cm help .
+the usage printed by
+.Cm help ,
+and an answer from
+.Cm why ,
+whether or not the address is blocked.
 .It 1
 A runtime error, reported on standard error as
 .Dq denyd: message .
@@ -735,6 +786,11 @@ Ban an address for a day:
 List the bans:
 .Bd -literal -offset indent
 # denyd bans
+.Ed
+.Pp
+Find out why someone cannot reach the server:
+.Bd -literal -offset indent
+# denyd why 203.0.113.9
 .Ed
 .Pp
 Check each request to a Caddy site with
