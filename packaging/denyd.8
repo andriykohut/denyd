@@ -729,9 +729,13 @@ Check each request to a Caddy site with
 before passing it to the app on port 8080.
 A 403 from
 .Nm
-goes back to the visitor, and a request goes to the app unchecked if
+goes back to the visitor.
+If
 .Nm
-cannot be reached.
+cannot be reached or gives no answer within a second, the second upstream
+allows the request and
+.Nm
+is left out for the next 10 seconds.
 Behind a CDN, set Caddy's
 .Li trusted_proxies
 and
@@ -740,28 +744,28 @@ or
 .Li {client_ip}
 is not the visitor's address.
 .Bd -literal -offset indent
-example.com {
-	route {
-		reverse_proxy 127.0.0.1:9737 {
-			method GET
-			rewrite /check
-			header_up X-Denyd-IP {client_ip}
-			transport http {
-				dial_timeout 1s
-				response_header_timeout 1s
-			}
-			@allowed status 2xx
-			handle_response @allowed {
-				vars denyd_checked yes
-			}
+(denyd) {
+	forward_auth 127.0.0.1:9737 127.0.0.1:9738 {
+		uri /check
+		header_up X-Denyd-IP {client_ip}
+		lb_policy first
+		lb_try_duration 3s
+		fail_duration 10s
+		transport http {
+			dial_timeout 1s
+			response_header_timeout 1s
 		}
-		reverse_proxy 127.0.0.1:8080
 	}
+}
 
-	handle_errors {
-		@unchecked not vars denyd_checked yes
-		reverse_proxy @unchecked 127.0.0.1:8080
-	}
+http://127.0.0.1:9738 {
+	bind 127.0.0.1
+	respond 204
+}
+
+example.com {
+	import denyd
+	reverse_proxy 127.0.0.1:8080
 }
 .Ed
 .Sh SEE ALSO

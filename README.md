@@ -168,37 +168,38 @@ real_ip_recursive on;
 ### Caddy
 
 ```caddy
-example.com {
-	route {
-		reverse_proxy 127.0.0.1:9737 {
-			method GET
-			rewrite /check
-			header_up X-Denyd-IP {client_ip}
-			transport http {
-				dial_timeout 1s
-				response_header_timeout 1s
-			}
-			@allowed status 2xx
-			handle_response @allowed {
-				vars denyd_checked yes
-			}
+(denyd) {
+	forward_auth 127.0.0.1:9737 127.0.0.1:9738 {
+		uri /check
+		header_up X-Denyd-IP {client_ip}
+		lb_policy first
+		lb_try_duration 3s
+		fail_duration 10s
+		transport http {
+			dial_timeout 1s
+			response_header_timeout 1s
 		}
-		reverse_proxy 127.0.0.1:8080
 	}
+}
 
-	handle_errors {
-		@unchecked not vars denyd_checked yes
-		reverse_proxy @unchecked 127.0.0.1:8080
-	}
+http://127.0.0.1:9738 {
+	bind 127.0.0.1
+	respond 204
+}
+
+example.com {
+	import denyd
+	reverse_proxy 127.0.0.1:8080
 }
 ```
 
-The first `reverse_proxy` is the check. A 2xx from denyd marks the request and
-passes it on to the app; a 403 goes back to the visitor. When denyd cannot be
-reached the check fails with an error, and `handle_errors` sends the unmarked
-request to the app. When the app cannot be reached, the request is already
-marked, so the visitor gets Caddy's 502 and the request is not sent again. The
-app's own responses, errors included, pass through unchanged.
+Import the snippet first in each site. `forward_auth` asks denyd before the
+site's own handlers run: a 2xx lets the request through, and denyd's 403 goes
+back to the visitor. When denyd cannot be reached or gives no answer within a
+second, Caddy sends the check to the second upstream, which always allows, and
+leaves denyd out for the next 10 seconds. A stopped or hung denyd therefore
+delays one request by about a second and never blocks the site. The site's own
+responses, errors included, pass through unchanged.
 
 ### nginx
 
