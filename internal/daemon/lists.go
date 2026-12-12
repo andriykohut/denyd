@@ -90,7 +90,8 @@ func tableLookup(t *netlist.Table, ip netip.Addr) (string, bool) {
 // minutes. It then rebuilds the lookup tables and nftables sets of each side
 // (block: country file and blocklists; allow: addresses, hostnames and
 // never-block lists) that had a source attempted or whose last nft push failed,
-// and of both on the first pass.
+// and of both on the first pass. It also pushes the active bans again when the
+// last push of a ban failed.
 //
 // A source that fails keeps its previous ranges, and a failure never stops the
 // rest of the pass. Refresh returns all failures joined, except hostnames that
@@ -110,6 +111,7 @@ func (d *Daemon) Refresh(ctx context.Context, now time.Time) error {
 	if neverBlockTried || hostsTried || d.allowPushFailed || next.allow == nil {
 		errs = append(errs, d.rebuildAllow(&next, now))
 	}
+	errs = append(errs, d.pushBans(nil, now))
 	next.lists = d.listStats()
 	d.snap.Store(&next)
 	return errors.Join(errs...)

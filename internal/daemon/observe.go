@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/andriykohut/denyd/internal/ban"
@@ -16,13 +17,13 @@ import (
 
 // BanView is a ban as /bans and the control CLI show it. IP is the banned key:
 // the address for IPv4, the /64 prefix for IPv6. Country is "" when the address
-// is not in the country file, and Expires is the zero time for a permanent ban.
+// is not in the country file, and Expires is omitted for a permanent ban.
 type BanView struct {
 	IP      string    `json:"ip"`
 	Country string    `json:"country"`
 	Rule    string    `json:"rule"`
 	Since   time.Time `json:"since"`
-	Expires time.Time `json:"expires"`
+	Expires time.Time `json:"expires,omitzero"`
 	Step    int       `json:"step"`
 }
 
@@ -30,7 +31,8 @@ type BanView struct {
 // rules that read it. A matched address that is allowlisted, never-block or
 // reserved is never banned. A hit that reaches a rule's threshold bans the
 // address in nftables and in the state file, and tells the webhook if the rule
-// asks for it. In dry-run the ban is only logged and listed by Bans.
+// asks for it. In dry-run the ban is only logged, counted and listed by Bans,
+// and the webhook hears nothing.
 func (d *Daemon) Observe(source string, raw []byte, now time.Time) {
 	line := match.Parse(raw)
 	for _, r := range d.rules[source] {
@@ -65,8 +67,8 @@ func (d *Daemon) guarded(rule string, ip netip.Addr, now time.Time) bool {
 }
 
 func (d *Daemon) applyBan(r config.Rule, b ban.Ban, now time.Time) {
-	// runNft turns a failure into a problem, so the ban stays on record.
-	_ = d.runNft("bans", nft.AddBans([]ban.Ban{b}, now), now)
+	// A failed push is already a problem, and the next push or Refresh retries it.
+	_ = d.pushBans([]ban.Ban{b}, now)
 	d.saveState(now)
 
 	v := d.view(b)
@@ -77,7 +79,7 @@ func (d *Daemon) applyBan(r config.Rule, b ban.Ban, now time.Time) {
 	}
 	d.log.Info(message, "ip", v.IP, "country", v.Country, "rule", v.Rule, "step", v.Step, "duration", duration)
 	d.metrics.ban(v.Rule, v.Country)
-	if r.Notify {
+	if r.Notify && !d.cfg.DryRun {
 		d.notify(banEvent(v, duration), now)
 	}
 }
@@ -98,26 +100,42 @@ func banEvent(v BanView, duration string) notify.Event {
 }
 
 // BanIP bans the range of ip for dur, or forever when dur is 0, replacing any
-// ban in force on it. It refuses allowlisted, never-block and reserved
-// addresses. When nft fails the ban is still recorded and the error is returned
-// along with its view.
+// ban in force on it. It refuses a negative dur and allowlisted, never-block
+// and reserved addresses. When nft fails the ban is still recorded, and the
+// error is returned along with its view.
 func (d *Daemon) BanIP(ip netip.Addr, dur time.Duration, now time.Time) (BanView, error) {
 	ip = ip.Unmap()
+	if dur < 0 {
+		return BanView{}, fmt.Errorf("refusing to ban %s: negative duration %s", ip, dur)
+	}
 	if reason := d.snap.Load().exemption(ip); reason != "" {
+		if reason == "allowlist" {
+			reason = "allowlisted"
+		}
 		return BanView{}, fmt.Errorf("refusing to ban %s: %s address", ip, reason)
 	}
-	replacing := d.engine.Banned(ip, now)
+	old, replacing := d.activeBan(ip, now)
 	b := d.engine.Ban(ip, dur, now)
 
 	// Two scripts, because nft applies a script atomically and a delete of an
 	// element that is already gone would take the add down with it.
 	var errs []error
 	if replacing {
-		errs = append(errs, d.runNft("bans", nft.DeleteBan(b), now))
+		errs = append(errs, d.deleteBan(old, now))
 	}
-	errs = append(errs, d.runNft("bans", nft.AddBans([]ban.Ban{b}, now), now))
+	errs = append(errs, d.pushBans([]ban.Ban{b}, now))
 	d.saveState(now)
 	return d.view(b), errors.Join(errs...)
+}
+
+func (d *Daemon) activeBan(ip netip.Addr, now time.Time) (ban.Ban, bool) {
+	key := ban.KeyOf(ip)
+	active := d.engine.Active(now)
+	i := slices.IndexFunc(active, func(b ban.Ban) bool { return b.Key == key })
+	if i < 0 {
+		return ban.Ban{}, false
+	}
+	return active[i], true
 }
 
 // UnbanIP lifts the ban on the range of ip and returns it. It returns an error
@@ -128,9 +146,43 @@ func (d *Daemon) UnbanIP(ip netip.Addr, now time.Time) (BanView, error) {
 	if !ok {
 		return BanView{}, fmt.Errorf("%s is not banned", ip)
 	}
-	err := d.runNft("bans", nft.DeleteBan(b), now)
+	err := d.deleteBan(b, now)
 	d.saveState(now)
 	return d.view(b), err
+}
+
+// pushBans adds added to the nft bans set, or every active ban while an earlier
+// push is still failing, since the bans it lost are not in nftables. The
+// nft:bans problem stays open until such a full push succeeds. A call with
+// nothing to add, as from Refresh, does nothing unless a push is failing.
+func (d *Daemon) pushBans(added []ban.Ban, now time.Time) error {
+	d.pushMu.Lock()
+	defer d.pushMu.Unlock()
+	if d.bansPushFailed {
+		added = d.engine.Active(now)
+	}
+	script := nft.AddBans(added, now)
+	if script == "" {
+		if d.bansPushFailed {
+			d.bansPushFailed = false
+			d.closeProblem(&d.problems, "nft:bans", now)
+		}
+		return nil
+	}
+	err := d.runNft("bans", script, now)
+	d.bansPushFailed = err != nil
+	return err
+}
+
+// deleteBan removes b from the nft bans set. While a push is failing it skips
+// runNft, whose success would resolve the nft:bans problem too early.
+func (d *Daemon) deleteBan(b ban.Ban, now time.Time) error {
+	d.pushMu.Lock()
+	defer d.pushMu.Unlock()
+	if d.bansPushFailed {
+		return d.nft(nft.DeleteBan(b))
+	}
+	return d.runNft("bans", nft.DeleteBan(b), now)
 }
 
 // Bans returns the bans in force at now, oldest first. In dry-run these are the

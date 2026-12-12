@@ -70,7 +70,11 @@ type metrics struct {
 }
 
 func newMetrics() *metrics {
-	return &metrics{bans: counters{}, ruleHits: counters{}, checks: counters{}}
+	m := &metrics{bans: counters{}, ruleHits: counters{}, checks: counters{}}
+	for _, result := range []string{"allow", "deny", "would_deny"} {
+		m.checks[label("result", result)] = 0
+	}
+	return m
 }
 
 func (m *metrics) ruleHit(rule string) {

@@ -106,7 +106,7 @@ func TestGuardedAddressesNeverBanned(t *testing.T) {
 	}{
 		{"127.0.0.1", "reserved"},
 		{"192.0.2.200", "never-block"},
-		{"198.51.100.10", "allowlist"},
+		{"198.51.100.10", "allowlisted"},
 	}
 	for _, tt := range tests {
 		bannedBySSH(d, tt.ip)
@@ -135,6 +135,12 @@ func TestManualBanAndUnban(t *testing.T) {
 	}
 	if !permanent.Expires.IsZero() {
 		t.Errorf("BanIP with no duration expires at %s, want never", permanent.Expires)
+	}
+	if strings.Contains(get(d, "/bans"), `"expires"`) {
+		t.Error("/bans shows an expiry for a permanent ban")
+	}
+	if _, err := d.BanIP(ip, -time.Hour, now); err == nil {
+		t.Error("BanIP accepted a negative duration")
 	}
 
 	*scripts = nil
@@ -165,6 +171,39 @@ func TestManualBanAndUnban(t *testing.T) {
 	}
 	if _, err := d.UnbanIP(ip, now); err == nil {
 		t.Error("UnbanIP of an address that is not banned succeeded")
+	}
+}
+
+func TestFailedBanPushIsRetried(t *testing.T) {
+	var scripts []string
+	var logs bytes.Buffer
+	bansDown := true
+	d := newDaemon(t, false, func(script string) error {
+		scripts = append(scripts, script)
+		if bansDown && strings.Contains(script, "bans4") {
+			return errors.New("nft is down")
+		}
+		return nil
+	}, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err := d.Refresh(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+
+	bannedBySSH(d, "203.0.113.9")
+	if !strings.Contains(logs.String(), "Problem: nft bans set") {
+		t.Fatalf("the failed push opened no problem:\n%s", logs.String())
+	}
+
+	bansDown = false
+	scripts = nil
+	if err := d.Refresh(t.Context(), now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if !hasScript(scripts, "203.0.113.9 timeout") {
+		t.Errorf("Refresh ran %q, which does not push the ban again", scripts)
+	}
+	if !strings.Contains(logs.String(), "Resolved: nft bans set") {
+		t.Errorf("the problem was not resolved:\n%s", logs.String())
 	}
 }
 

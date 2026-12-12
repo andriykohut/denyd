@@ -55,6 +55,12 @@ type Daemon struct {
 	// when several log followers ban at once.
 	saveMu sync.Mutex
 
+	// pushMu serialises nft pushes to the bans set and guards bansPushFailed.
+	// After a failed push the next one adds every active ban, because the
+	// failed ones never reached nftables.
+	pushMu         sync.Mutex
+	bansPushFailed bool
+
 	// lookup is a field so tests can replace DNS.
 	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 
@@ -164,7 +170,8 @@ func (d *Daemon) closeProblem(p *notify.Problems, key string, now time.Time) {
 	}
 }
 
-// report logs e and then sends it with notify.
+// report logs e, at Warn for a "Problem:" event and at Info otherwise, and then
+// sends it with notify.
 func (d *Daemon) report(e notify.Event, now time.Time) {
 	level := slog.LevelInfo
 	if strings.HasPrefix(e.Text, "Problem:") {
