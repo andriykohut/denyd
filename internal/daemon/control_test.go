@@ -25,14 +25,15 @@ func TestControlSocket(t *testing.T) {
 	// The first call may come before the daemon is listening.
 	call := func(req daemon.Request) daemon.Response {
 		t.Helper()
+		var err error
 		for range 100 {
-			resp, err := daemon.Call(path, req)
-			if err == nil {
+			var resp daemon.Response
+			if resp, err = daemon.Call(path, req); err == nil {
 				return resp
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		t.Fatalf("no answer on %s", path)
+		t.Fatalf("no answer on %s: %v", path, err)
 		return daemon.Response{}
 	}
 
@@ -46,6 +47,10 @@ func TestControlSocket(t *testing.T) {
 
 	if resp := call(daemon.Request{Cmd: "ban", IP: "127.0.0.1"}); resp.OK || !strings.Contains(resp.Error, "reserved") {
 		t.Errorf("ban of 127.0.0.1 = %+v, want a refusal naming reserved", resp)
+	}
+
+	if resp := call(daemon.Request{Cmd: "ban", IP: "198.51.100.12", For: "0"}); resp.OK {
+		t.Errorf("ban for 0 = %+v, want a refusal rather than a permanent ban", resp)
 	}
 
 	if resp := call(daemon.Request{Cmd: "unban", IP: "198.51.100.11"}); !resp.OK {
@@ -74,6 +79,21 @@ func TestControlSocket(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Errorf("socket mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestControlSocketLeavesOtherFilesAlone(t *testing.T) {
+	d, _ := refreshed(t, false)
+	file := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d.ServeControl(t.Context(), file); err == nil || !strings.Contains(err.Error(), "not a socket") {
+		t.Errorf("ServeControl on a regular file = %v, want a not-a-socket error", err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("ServeControl removed the file: %v", err)
 	}
 }
 

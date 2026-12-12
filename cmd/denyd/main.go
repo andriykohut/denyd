@@ -91,7 +91,8 @@ func banIP(args []string) error {
 	var length string
 	flags.Func("for", "ban `length`, such as 12h or 1d; permanent when omitted", func(s string) error {
 		length = s
-		return new(config.Duration).UnmarshalText([]byte(s))
+		_, err := daemon.ParseBanLength(s)
+		return err
 	})
 	ip := parseWithIP(flags, args)
 	_, err := call(daemon.Request{Cmd: "ban", IP: ip, For: length})

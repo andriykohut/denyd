@@ -3,9 +3,11 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/andriykohut/denyd/internal/config"
@@ -17,8 +19,8 @@ const (
 )
 
 // Request is a command for the control socket. Cmd is "ban", "unban" or "bans".
-// IP is an address, or an IPv6 /64 as "bans" lists it. For is the ban length in
-// the config's duration syntax ("1d"), empty for a permanent ban.
+// IP is an address, or an IPv6 /64 as "bans" lists it. For is a positive ban
+// length in the config's duration syntax ("1d"), empty for a permanent ban.
 type Request struct {
 	Cmd string `json:"cmd"`
 	IP  string `json:"ip"`
@@ -48,6 +50,8 @@ func (d *Daemon) serveControl(ctx context.Context, ln net.Listener) error {
 	defer ln.Close()
 	stop := context.AfterFunc(ctx, func() { ln.Close() })
 	defer stop()
+	var handlers sync.WaitGroup
+	defer handlers.Wait()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -56,7 +60,7 @@ func (d *Daemon) serveControl(ctx context.Context, ln net.Listener) error {
 			}
 			return err
 		}
-		go d.handleControl(conn)
+		handlers.Go(func() { d.handleControl(conn) })
 	}
 }
 
@@ -73,39 +77,61 @@ func (d *Daemon) handleControl(conn net.Conn) {
 	if err != nil {
 		resp.Error = err.Error()
 	}
-	json.NewEncoder(conn).Encode(resp)
+	if err := json.NewEncoder(conn).Encode(resp); err != nil {
+		d.log.Warn("answer control request", "err", err)
+	}
 }
 
 func (d *Daemon) control(req Request, now time.Time) ([]BanView, error) {
 	switch req.Cmd {
 	case "bans":
 		return d.Bans(now), nil
-	case "ban", "unban":
-		return d.changeBan(req, now)
+	case "ban":
+		return d.controlBan(req, now)
+	case "unban":
+		return d.controlUnban(req, now)
 	}
 	return nil, fmt.Errorf("unknown command %q", req.Cmd)
 }
 
-func (d *Daemon) changeBan(req Request, now time.Time) ([]BanView, error) {
+func (d *Daemon) controlBan(req Request, now time.Time) ([]BanView, error) {
 	ip, err := parseTarget(req.IP)
 	if err != nil {
 		return nil, err
 	}
-	if req.Cmd == "unban" {
-		_, err = d.UnbanIP(ip, now)
-		return nil, err
-	}
-	var length config.Duration
+	var length time.Duration
 	if req.For != "" {
-		if err := length.UnmarshalText([]byte(req.For)); err != nil {
+		if length, err = ParseBanLength(req.For); err != nil {
 			return nil, err
 		}
 	}
-	b, err := d.BanIP(ip, time.Duration(length), now)
+	b, err := d.BanIP(ip, length, now)
 	if err != nil {
 		return nil, err
 	}
 	return []BanView{b}, nil
+}
+
+func (d *Daemon) controlUnban(req Request, now time.Time) ([]BanView, error) {
+	ip, err := parseTarget(req.IP)
+	if err != nil {
+		return nil, err
+	}
+	_, err = d.UnbanIP(ip, now)
+	return nil, err
+}
+
+// ParseBanLength reads a ban length in the config's duration syntax. Zero and
+// negative lengths are errors, so a "0" cannot turn into a permanent ban.
+func ParseBanLength(s string) (time.Duration, error) {
+	var length config.Duration
+	if err := length.UnmarshalText([]byte(s)); err != nil {
+		return 0, err
+	}
+	if length <= 0 {
+		return 0, errors.New("ban length must be positive")
+	}
+	return time.Duration(length), nil
 }
 
 // parseTarget reads an address, or an IPv6 /64 prefix as "bans" lists it, which

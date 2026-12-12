@@ -76,11 +76,11 @@ func (d *Daemon) prepare(ctx context.Context) error {
 		if err := nft.Available(); err != nil {
 			return fmt.Errorf("nft not found: %w", err)
 		}
+		if err := d.nft(nft.Setup()); err != nil {
+			return fmt.Errorf("create nft table: %w", err)
+		}
 	}
 	now := time.Now()
-	if err := d.runNft("table", nft.Setup(), now); err != nil {
-		return err
-	}
 	// A failed push is already a problem, and the next Refresh pushes again.
 	_ = d.pushBans(d.engine.Active(now), now)
 	if err := d.Refresh(ctx, now); err != nil {
@@ -132,7 +132,11 @@ func (d *Daemon) followSource(ctx context.Context, source string) {
 			if ctx.Err() != nil {
 				return
 			}
-			d.log.Error("log follower stopped", "source", source, "err", err)
+			if err != nil {
+				d.log.Error("log follower stopped", "source", source, "err", err)
+			} else {
+				d.log.Warn("log follower exited", "source", source)
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -163,9 +167,9 @@ func listenHTTP(listen string) (net.Listener, error) {
 }
 
 // listenUnix listens on a Unix socket at path with mode perm, replacing a
-// file left by an earlier run.
+// socket left by an earlier run. It fails if path holds anything else.
 func listenUnix(path string, perm os.FileMode) (net.Listener, error) {
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeStaleSocket(path); err != nil {
 		return nil, err
 	}
 	ln, err := net.Listen("unix", path)
@@ -179,6 +183,20 @@ func listenUnix(path string, perm os.FileMode) (net.Listener, error) {
 	return ln, nil
 }
 
+func removeStaleSocket(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode().Type() != os.ModeSocket {
+		return fmt.Errorf("%s exists and is not a socket", path)
+	}
+	return os.Remove(path)
+}
+
 func (d *Daemon) serveHTTP(ctx context.Context, ln net.Listener) error {
 	srv := &http.Server{Handler: d.Handler(), ReadHeaderTimeout: readHeaderTimeout}
 	served := make(chan error, 1)
@@ -189,7 +207,9 @@ func (d *Daemon) serveHTTP(ctx context.Context, ln net.Listener) error {
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
-		srv.Shutdown(shutdown)
+		if srv.Shutdown(shutdown) != nil {
+			srv.Close()
+		}
 		return nil
 	}
 }
