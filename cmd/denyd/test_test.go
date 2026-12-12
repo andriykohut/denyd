@@ -33,9 +33,10 @@ func TestExampleRulesMatchSampleLogs(t *testing.T) {
 			// The ::ffff:203.0.113.9 line counts as 203.0.113.9.
 			"203.0.113.9\t6 hits\treaches threshold (5)\n",
 			"2001:db8:1:2::/64\t3 hits\n",
+			"192.0.2.30\t3 hits\n",
 			"198.51.100.20\t2 hits\n",
 			"203.0.113.50\t1 hit\n",
-		}, "198.51.100.77"}, // an address inside a crafted username
+		}, "198.51.100.77"}, // an address inside crafted usernames
 		{"caddy-auth-failures", "caddy.log", []string{
 			"203.0.113.9\t11 hits\treaches threshold (10)\n",
 			"198.51.100.20\t2 hits\n",
