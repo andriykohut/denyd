@@ -46,13 +46,14 @@ url = "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol
 # Counts connections that end before login, with keys or passwords. The address
 # is the last one on the line, so a username cannot name someone else's.
 # The unit is ssh.service on Debian and Ubuntu, sshd.service on RHEL and Fedora.
+# The long window catches attackers who space out their attempts.
 [[rule]]
 name   = "ssh-failed-login"
 source = "journald"
 unit   = "ssh.service"
 regex  = '^(?:Connection closed by|Disconnected from) (?:invalid|authenticating) user .* (?P<ip>\S+) port \d+ \[preauth\]$'
 hits   = 5
-within = "10m"
+within = "1h"
 ban    = ["1h", "1d", "1w"]
 notify = true
 
