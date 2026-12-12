@@ -86,7 +86,7 @@ Full reference: `man denyd`.
 - `[[rule]]`: turns log lines into bans.
   - `source`: `"journald"`, or the absolute path of a log file. A file is
     followed across rotation, and one that does not exist yet is read once it
-    appears.
+    appears. denyd logs a warning at start when the file is missing.
   - `regex` with a named group `ip`; or, for JSON lines, `ip`: the dotted path
     of the field that holds the address, such as `request.client_ip`. A
     journald rule matches its regex against `MESSAGE`.
@@ -293,6 +293,7 @@ also exits 1 when no line matches.
 |---|---|---|
 | `denyd_bans_total` | counter | `rule`, `country` |
 | `denyd_rule_hits_total` | counter | `rule` |
+| `denyd_lines_read_total` | counter | `source`: `journald` or the file's path |
 | `denyd_active_bans` | gauge | |
 | `denyd_checks_total` | counter | `result`: `allow`, `deny`, `would_deny` |
 | `denyd_check_duration_seconds` | histogram | |
@@ -300,7 +301,9 @@ also exits 1 when no line matches.
 | `denyd_list_entries` | gauge | `list` |
 
 `denyd_bans_total` counts bans made by rules; `would_deny` counts visitors
-dry-run let through.
+dry-run let through. `denyd_rule_hits_total` and `denyd_lines_read_total` start
+at 0 for every rule and source, so one that stays at 0 points to a rule that
+never matches or a log that is never read.
 
 `GET /bans` lists the bans in force as JSON. `country` is empty when the
 address is not in the country data, and `expires` is left out of a permanent

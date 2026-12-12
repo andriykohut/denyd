@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/andriykohut/denyd/internal/ban"
+	"github.com/andriykohut/denyd/internal/config"
 	"github.com/andriykohut/denyd/internal/daemon"
 )
 
@@ -64,6 +66,7 @@ func TestLogLinesBanAndAreVisible(t *testing.T) {
 	for _, want := range []string{
 		`denyd_bans_total{rule="ssh",country="US"} 1`,
 		`denyd_rule_hits_total{rule="ssh"} 2`,
+		`denyd_lines_read_total{source="journald"} 2`,
 		"denyd_active_bans 1",
 	} {
 		if !strings.Contains(metrics, want) {
@@ -81,6 +84,76 @@ func TestLogLinesBanAndAreVisible(t *testing.T) {
 
 	if got := d.Decide(netip.MustParseAddr("198.51.100.9"), now); got.Allow || got.Reason != "banned" {
 		t.Errorf("Decide = %+v, want a deny with reason banned", got)
+	}
+}
+
+func TestSilentRuleShowsInMetrics(t *testing.T) {
+	d, _ := refreshed(t, false)
+
+	metrics := get(d, "/metrics")
+	for _, want := range []string{
+		`denyd_rule_hits_total{rule="ssh"} 0`,
+		`denyd_lines_read_total{source="journald"} 0`,
+	} {
+		if !strings.Contains(metrics, want) {
+			t.Errorf("/metrics before any log line lacks %q:\n%s", want, metrics)
+		}
+	}
+}
+
+func TestMissingLogWarns(t *testing.T) {
+	dir := t.TempDir()
+	writeCountryFile(t, countryFile(dir, now), dbipRows)
+	present, missing := filepath.Join(dir, "present.log"), filepath.Join(dir, "missing.log")
+	if err := os.WriteFile(present, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const rule = `
+[[rule]]
+name = %q
+source = %q
+regex = '^(?P<ip>\S+)'
+hits = 1
+within = "1m"
+ban = "1h"
+`
+	cfg, err := config.Parse([]byte("dry_run = true\n[http]\nlisten = \"127.0.0.1:0\"\n" +
+		fmt.Sprintf(rule, "present", present) + fmt.Sprintf(rule, "missing", missing)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	d, err := daemon.New(daemon.Options{
+		Config:         cfg,
+		StateDir:       dir,
+		Nft:            func(string) error { return nil },
+		Logger:         slog.New(slog.NewTextHandler(&logs, nil)),
+		InterfaceAddrs: serverAddrs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	socket := filepath.Join(dir, "c.sock")
+	stopped := make(chan error, 1)
+	go func() { stopped <- d.Run(ctx, socket) }()
+	for range 500 {
+		if _, err = daemon.Call(socket, daemon.Request{Cmd: "bans"}); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stop()
+	if runErr := <-stopped; runErr != nil || err != nil {
+		t.Fatalf("Run = %v, control socket: %v", runErr, err)
+	}
+
+	if want := "level=WARN msg=\"log file does not exist, waiting for it\" source=" + missing; !strings.Contains(logs.String(), want) {
+		t.Errorf("logs lack %q:\n%s", want, logs.String())
+	}
+	if strings.Contains(logs.String(), present) {
+		t.Errorf("logs complain about a file that exists:\n%s", logs.String())
 	}
 }
 

@@ -488,6 +488,7 @@ A file that exists when
 .Nm
 starts is followed from its end, and one that does not exist yet is read from
 its first line when it appears, as after a rotation.
+A file that is missing at start is logged as a warning.
 .It Va unit Pq Em string
 Only for
 .Li journald
@@ -622,6 +623,14 @@ Manual bans are not counted.
 Log lines that matched a rule, labelled
 .Li rule .
 Matches on exempt addresses count too.
+Every rule starts at 0.
+.It Li denyd_lines_read_total Pq counter
+Log lines read, labelled
+.Li source ,
+which is
+.Li journald
+or the file's path.
+Every source starts at 0, so one that stays there is never read.
 .It Li denyd_active_bans Pq gauge
 Bans in force.
 .It Li denyd_checks_total Pq counter

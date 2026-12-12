@@ -35,6 +35,7 @@ type BanView struct {
 // webhook if the rule asks for it. In dry-run the ban is only logged, counted
 // and listed by Bans, and the webhook hears nothing.
 func (d *Daemon) Observe(source string, raw []byte, now time.Time) {
+	d.metrics.lineRead(source)
 	line := match.Parse(raw)
 	for _, r := range d.rules[source] {
 		ip, ok := r.matcher.Match(line)

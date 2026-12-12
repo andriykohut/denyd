@@ -114,7 +114,7 @@ func New(o Options) (*Daemon, error) {
 		nft:        o.Nft,
 		client:     o.HTTPClient,
 		log:        o.Logger,
-		metrics:    newMetrics(),
+		metrics:    newMetrics(cfg.Rules),
 		rules:      rules,
 		lookup:     lookupHost,
 		dbip:       source{name: "db-ip", every: dbipEvery},

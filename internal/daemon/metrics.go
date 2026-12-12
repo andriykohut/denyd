@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/andriykohut/denyd/internal/config"
 )
 
 // checkBounds are the upper bounds, in seconds, of the
@@ -59,18 +61,25 @@ func statOf(s *source, entries int) listStat {
 // metrics holds the counters and the /check latency histogram. It is safe for
 // concurrent use.
 type metrics struct {
-	mu       sync.Mutex
-	bans     counters
-	ruleHits counters
-	checks   counters
+	mu        sync.Mutex
+	bans      counters
+	ruleHits  counters
+	linesRead counters
+	checks    counters
 
 	checkWithin  [len(checkBounds)]int // checks that took at most the matching bound
 	checkCount   int
 	checkSeconds float64
 }
 
-func newMetrics() *metrics {
-	m := &metrics{bans: counters{}, ruleHits: counters{}, checks: counters{}}
+// newMetrics starts the counters of every rule and its source at 0, so that a
+// rule that never matches and a log that is never read show up in /metrics.
+func newMetrics(rules []config.Rule) *metrics {
+	m := &metrics{bans: counters{}, ruleHits: counters{}, linesRead: counters{}, checks: counters{}}
+	for _, r := range rules {
+		m.ruleHits[label("rule", r.Name)] = 0
+		m.linesRead[label("source", r.Source)] = 0
+	}
 	for _, result := range []string{"allow", "deny", "would_deny"} {
 		m.checks[label("result", result)] = 0
 	}
@@ -81,6 +90,12 @@ func (m *metrics) ruleHit(rule string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ruleHits[label("rule", rule)]++
+}
+
+func (m *metrics) lineRead(source string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.linesRead[label("source", source)]++
 }
 
 func (m *metrics) ban(rule, country string) {
@@ -113,6 +128,7 @@ func (m *metrics) write(w io.Writer, activeBans int, lists map[string]listStat) 
 	var b strings.Builder
 	m.bans.write(&b, "denyd_bans_total", "Bans made from log lines.")
 	m.ruleHits.write(&b, "denyd_rule_hits_total", "Log lines that matched a rule.")
+	m.linesRead.write(&b, "denyd_lines_read_total", "Log lines read from a source.")
 	writeHeader(&b, "denyd_active_bans", "Bans in force.", "gauge")
 	fmt.Fprintf(&b, "denyd_active_bans %d\n", activeBans)
 	m.checks.write(&b, "denyd_checks_total", "Answers given to /check.")
