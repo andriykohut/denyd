@@ -51,3 +51,6 @@ nfpms:
     scripts:
       postinstall: packaging/postinstall.sh
       postremove: packaging/postremove.sh
+    rpm:
+      signature:
+        key_file: "{{ .Env.SIGNING_KEY_FILE }}"

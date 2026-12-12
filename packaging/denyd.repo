@@ -1,0 +1,7 @@
+[denyd]
+name=denyd
+baseurl=https://andriykohut.github.io/denyd/rpm
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://andriykohut.github.io/denyd/denyd.asc
