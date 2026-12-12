@@ -87,6 +87,7 @@ func TestParseListFormats(t *testing.T) {
 				`{"type":"metadata","timestamp":1700000000,"size":1,"records":1,"copyright":"(c) The Spamhaus Project SLU"}` + "\n",
 			[]netlist.Range{rng("1.10.16.0", "1.10.31.255", "list")},
 		},
+		{"zone is dropped", "2001:db8::7%eth0\n", []netlist.Range{rng("2001:db8::7", "2001:db8::7", "list")}},
 		{"HTML error page", "<html>error</html>", nil},
 		{
 			"line of 1 MiB",

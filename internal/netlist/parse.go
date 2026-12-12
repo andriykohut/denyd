@@ -46,6 +46,7 @@ func dbipRange(row []string) (Range, error) {
 	if err != nil {
 		return Range{}, err
 	}
+	from, to = from.WithZone(""), to.WithZone("")
 	if from.Is4() != to.Is4() || to.Less(from) {
 		return Range{}, fmt.Errorf("invalid range %s-%s", from, to)
 	}
@@ -89,6 +90,7 @@ func parseListLine(line, label string) (Range, bool) {
 		return PrefixRange(prefix, label), true
 	}
 	if addr, err := netip.ParseAddr(line); err == nil {
+		addr = addr.WithZone("")
 		return Range{addr, addr, label}, true
 	}
 	return Range{}, false

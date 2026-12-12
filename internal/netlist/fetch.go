@@ -26,19 +26,20 @@ func DBIPURL(t time.Time) string {
 }
 
 // Refresh returns the ranges of the list stored at path after trying to update
-// it from url. It downloads when path is missing, or when every is positive and
-// the file is older than every.
+// it from url. It downloads when path is missing, has no ranges or cannot be
+// parsed, or when every is positive and the file is older than every or dated
+// in the future.
 //
 // A download replaces the stored copy only if it answers 200, parses, has at
 // least one range and at least half as many ranges as the stored copy. Otherwise
 // the stored copy is kept and its ranges are returned together with the error,
 // so callers can log the failure and carry on. A stored copy that cannot be
-// parsed counts as empty. The file is stored as downloaded and a gzip file is
-// decompressed when read.
+// parsed counts as empty. The error is nil only when ranges are returned. The
+// file is stored as downloaded and a gzip file is decompressed when read.
 func Refresh(ctx context.Context, c *http.Client, url, path string, every time.Duration, parse Parser) ([]Range, error) {
 	stored, readErr := readRanges(path, parse)
-	if !isStale(path, every) {
-		return stored, readErr
+	if !isStale(path, every) && readErr == nil && len(stored) > 0 {
+		return stored, nil
 	}
 	downloaded, err := download(ctx, c, url, path, parse, len(stored))
 	if err != nil {
@@ -52,7 +53,9 @@ func isStale(path string, every time.Duration) bool {
 	if err != nil {
 		return true
 	}
-	return every > 0 && time.Since(info.ModTime()) > every
+	// A future time, as after the clock is set back, must not keep the file forever.
+	age := time.Since(info.ModTime())
+	return every > 0 && (age < 0 || age > every)
 }
 
 // download stages the response in a temporary file beside path, so the final
@@ -69,6 +72,9 @@ func download(ctx context.Context, c *http.Client, url, path string, parse Parse
 	defer os.Remove(tmp.Name())
 
 	err = fetch(ctx, c, url, tmp)
+	if err == nil {
+		err = tmp.Sync()
+	}
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}

@@ -38,19 +38,25 @@ func existingCopy(t *testing.T, content string) string {
 	return path
 }
 
-func TestRefreshDownloadsMissingFile(t *testing.T) {
+func TestRefreshDownloadsMissingEmptyOrFutureFile(t *testing.T) {
 	url := serve(t, 200, []byte(twoRanges))
-	path := filepath.Join(t.TempDir(), "lists", "list.txt")
-
-	rs, err := netlist.Refresh(t.Context(), http.DefaultClient, url, path, 0, parseList)
-	if err != nil {
+	future := existingCopy(t, "192.0.2.0/24\n")
+	inAnHour := time.Now().Add(time.Hour)
+	if err := os.Chtimes(future, inAnHour, inAnHour); err != nil {
 		t.Fatal(err)
 	}
-	if len(rs) != 2 {
-		t.Errorf("got %d ranges, want 2", len(rs))
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Errorf("downloaded file not stored: %v", err)
+
+	for _, path := range []string{filepath.Join(t.TempDir(), "lists", "list.txt"), existingCopy(t, ""), future} {
+		rs, err := netlist.Refresh(t.Context(), http.DefaultClient, url, path, 24*time.Hour, parseList)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rs) != 2 {
+			t.Errorf("%s: got %d ranges, want the 2 downloaded", path, len(rs))
+		}
+		if got, _ := os.ReadFile(path); string(got) != twoRanges {
+			t.Errorf("%s: stored %q, want the download", path, got)
+		}
 	}
 }
 
