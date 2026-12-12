@@ -74,9 +74,10 @@ type Daemon struct {
 	snap atomic.Pointer[snapshot]
 
 	dbip source
-	// countries is the lookup table of the country file in use, and
-	// blockedCountries its ranges in the blocked countries.
+	// countries is the lookup table of the country file in use, countriesFile
+	// that file's path, and blockedCountries its ranges in the blocked countries.
 	countries        *netlist.Table
+	countriesFile    string
 	blockedCountries []netlist.Range
 
 	blocklists []*source

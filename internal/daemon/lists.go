@@ -122,12 +122,15 @@ func (d *Daemon) Refresh(ctx context.Context, now time.Time) error {
 // missing, and then deletes the files of earlier months. A file with fewer than
 // half the ranges of the one in use is a failure and is deleted, so that the
 // next pass downloads it again. Until a file has loaded, a failure falls back to
-// the newest file of an earlier month.
+// the newest file of an earlier month. A file already loaded is not read again.
 func (d *Daemon) refreshCountries(ctx context.Context, now time.Time) (bool, error) {
 	if !d.dbip.due(now) {
 		return false, nil
 	}
 	current := filepath.Join(d.stateDir, "dbip-country-lite-"+now.UTC().Format("2006-01")+".csv.gz")
+	if current == d.countriesFile {
+		return false, d.record(&d.dbip, nil, now)
+	}
 	older := d.olderCountryFiles(current)
 	// An interval of 0 downloads only when this month's file is missing.
 	ranges, err := netlist.Refresh(ctx, d.client, netlist.DBIPURL(now), current, 0, netlist.ParseDBIP)
@@ -135,7 +138,7 @@ func (d *Daemon) refreshCountries(ctx context.Context, now time.Time) (bool, err
 		err = errors.Join(fmt.Errorf("%s has %d ranges, the file in use has %d", filepath.Base(current), len(ranges), loaded), os.Remove(current))
 	}
 	if err == nil {
-		d.loadCountries(ranges)
+		d.loadCountries(ranges, current)
 		return true, errors.Join(d.record(&d.dbip, nil, now), removeFiles(older))
 	}
 	err = fmt.Errorf("db-ip: %w", err)
@@ -146,16 +149,16 @@ func (d *Daemon) refreshCountries(ctx context.Context, now time.Time) (bool, err
 			err = errors.Join(err, fmt.Errorf("db-ip %s: %w", filepath.Base(newest), fallbackErr))
 		}
 		if len(fallback) > 0 {
-			d.loadCountries(fallback)
+			d.loadCountries(fallback, newest)
 		}
 	}
 	return true, d.record(&d.dbip, err, now)
 }
 
-// loadCountries keeps the lookup table of rows and the rows of the blocked
-// countries, without reserved space. The rows themselves are not kept: they take
+// loadCountries keeps the lookup table of rows, read from file, and the rows of
+// the blocked countries, without reserved space. The rows themselves are not kept: they take
 // several times the memory of the table.
-func (d *Daemon) loadCountries(rows []netlist.Range) {
+func (d *Daemon) loadCountries(rows []netlist.Range, file string) {
 	var blocked []netlist.Range
 	for _, r := range rows {
 		if slices.Contains(d.cfg.Countries.Block, r.Label) {
@@ -163,6 +166,7 @@ func (d *Daemon) loadCountries(rows []netlist.Range) {
 		}
 	}
 	d.countries = netlist.NewTable(rows)
+	d.countriesFile = file
 	d.blockedCountries = netlist.StripReserved(blocked)
 }
 

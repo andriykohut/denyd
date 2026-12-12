@@ -171,6 +171,34 @@ func TestShrunkCountryFileIsRefused(t *testing.T) {
 	}
 }
 
+func TestCountryFileIsReadOnceAMonth(t *testing.T) {
+	stateDir := t.TempDir()
+	d := newDaemonIn(t, stateDir, false, func(string) error { return nil }, nil)
+	reason := func(at time.Time) string {
+		t.Helper()
+		if err := d.Refresh(t.Context(), at); err != nil {
+			t.Fatal(err)
+		}
+		return d.Decide(netip.MustParseAddr("203.0.113.9"), at).Reason
+	}
+	const usRows = "203.0.113.0,203.0.113.255,US\n198.51.100.0,198.51.100.255,US\n"
+
+	jan := time.Date(2030, 1, 10, 12, 0, 0, 0, time.UTC)
+	writeCountryFile(t, countryFile(stateDir, jan), dbipRows)
+	if got := reason(jan); got != "country:XX" {
+		t.Fatalf("Decide = %q, want country:XX", got)
+	}
+	writeCountryFile(t, countryFile(stateDir, jan), usRows)
+	if got := reason(jan.AddDate(0, 0, 1)); got != "country:XX" {
+		t.Errorf("a day later Decide = %q, want country:XX from the file already loaded", got)
+	}
+	feb := jan.AddDate(0, 1, 0)
+	writeCountryFile(t, countryFile(stateDir, feb), usRows)
+	if got := reason(feb); got != "ok" {
+		t.Errorf("next month Decide = %q, want ok from the new file", got)
+	}
+}
+
 func TestFailedNftPushIsRetried(t *testing.T) {
 	var scripts []string
 	var logs bytes.Buffer
