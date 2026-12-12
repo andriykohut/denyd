@@ -26,8 +26,9 @@ const (
 )
 
 // Run starts the daemon and blocks until ctx is done, then returns nil. It
-// returns an error instead when nft is missing, the nft table cannot be set up,
-// a listener cannot be opened, or the HTTP server or control socket fails later.
+// returns an error instead when another denyd answers on controlSocket (checked
+// before nft is touched), nft is missing, the nft table cannot be set up, a
+// listener cannot be opened, or the HTTP server or control socket fails later.
 //
 // Start-up restores the stored bans into nftables and runs the first Refresh
 // before it opens the listeners or follows any log, because until then the
@@ -36,6 +37,10 @@ const (
 // start-up instead deletes the nft table, if there is one, and nft is not run
 // again.
 func (d *Daemon) Run(ctx context.Context, controlSocket string) error {
+	// prepare rewrites the shared nft table, so a running denyd is detected first.
+	if err := removeStaleSocket(controlSocket); err != nil {
+		return err
+	}
 	if err := d.prepare(ctx); err != nil {
 		return err
 	}

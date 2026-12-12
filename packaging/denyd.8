@@ -105,7 +105,7 @@ listener and the control socket and starts following logs.
 A failure to push the restored bans to nftables or to download a list is
 logged and does not stop start-up.
 A state file that cannot be read does, and so does another daemon answering on
-the control socket.
+the control socket, which is checked before nftables is touched.
 Log messages go to standard error.
 When systemd connects standard error to the journal, which it signals with
 .Ev JOURNAL_STREAM ,
