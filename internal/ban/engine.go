@@ -32,6 +32,15 @@ func KeyOf(ip netip.Addr) netip.Prefix {
 	return key
 }
 
+// KeyText returns key as denyd prints it, and as ban and unban accept it back:
+// the address for an IPv4 key, the /64 prefix for an IPv6 one.
+func KeyText(key netip.Prefix) string {
+	if key.IsSingleIP() {
+		return key.Addr().String()
+	}
+	return key.String()
+}
+
 type windowKey struct {
 	rule string
 	key  netip.Prefix
@@ -109,10 +118,15 @@ func (e *Engine) Hit(rule string, ip netip.Addr, now time.Time) (Ban, bool) {
 	return b, true
 }
 
-func (e *Engine) Banned(ip netip.Addr, now time.Time) bool {
+// Banned returns the ban in force on ip's range at now, and whether there is one.
+func (e *Engine) Banned(ip netip.Addr, now time.Time) (Ban, bool) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.activeBan(KeyOf(ip), now)
+	b, ok := e.bans[KeyOf(ip)]
+	if !ok || !b.activeAt(now) {
+		return Ban{}, false
+	}
+	return b, true
 }
 
 // Ban bans ip's range by hand for d, or forever when d is 0, replacing any
@@ -196,12 +210,12 @@ func (e *Engine) State(now time.Time) State {
 			st.History = append(st.History, rec)
 		}
 	}
-	slices.SortFunc(st.History, func(a, b Record) int { return a.Key.Addr().Compare(b.Key.Addr()) })
+	slices.SortFunc(st.History, func(a, b Record) int { return a.Key.Compare(b.Key) })
 	for wk, window := range e.windows {
 		st.Hits = append(st.Hits, Window{Key: wk.key, Rule: wk.rule, Times: slices.Clone(window)})
 	}
 	slices.SortFunc(st.Hits, func(a, b Window) int {
-		return cmp.Or(a.Key.Addr().Compare(b.Key.Addr()), cmp.Compare(a.Rule, b.Rule))
+		return cmp.Or(a.Key.Compare(b.Key), cmp.Compare(a.Rule, b.Rule))
 	})
 	return st
 }
@@ -225,7 +239,7 @@ func (e *Engine) active(now time.Time) []Ban {
 		}
 	}
 	slices.SortFunc(bans, func(a, b Ban) int {
-		return cmp.Or(a.Since.Compare(b.Since), a.Key.Addr().Compare(b.Key.Addr()))
+		return cmp.Or(a.Since.Compare(b.Since), a.Key.Compare(b.Key))
 	})
 	return bans
 }

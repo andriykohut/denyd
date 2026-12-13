@@ -275,6 +275,50 @@ func TestCountryFileIsReadOnceAMonth(t *testing.T) {
 	}
 }
 
+// A restart reuses a stored list younger than every; after that the list is
+// downloaded each time it is due, however recent the stored copy.
+func TestBlocklistIsDownloadedWhenDue(t *testing.T) {
+	stateDir := t.TempDir()
+	writeCountryFile(t, countryFile(stateDir, now), dbipRows)
+	body := "192.0.2.0/25\n"
+	lists := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(lists.Close)
+	cfg, err := config.Parse(fmt.Appendf(nil, "[[blocklist]]\nurl = %q\nevery = \"1h\"\n", lists.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func() *daemon.Daemon {
+		t.Helper()
+		d, err := daemon.New(daemon.Options{Config: cfg, StateDir: stateDir, Nft: func(string) error { return nil }, InterfaceAddrs: serverAddrs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	ip := netip.MustParseAddr("192.0.2.200")
+	reason := func(d *daemon.Daemon, at time.Time) string {
+		t.Helper()
+		if err := d.Refresh(t.Context(), at); err != nil {
+			t.Fatal(err)
+		}
+		return d.Decide(ip, at).Reason
+	}
+
+	if got := reason(start(), now); got != "ok" {
+		t.Fatalf("Decide = %q, want ok", got)
+	}
+	body = "192.0.2.128/25\n"
+	restarted := start()
+	if got := reason(restarted, now); got != "ok" {
+		t.Errorf("after a restart Decide = %q, want ok from the stored list", got)
+	}
+	if got := reason(restarted, now.Add(time.Hour)); got != "blocklist" {
+		t.Errorf("an hour later Decide = %q, want blocklist from a fresh download", got)
+	}
+}
+
 func TestFailedNftPushIsRetried(t *testing.T) {
 	var scripts []string
 	var logs bytes.Buffer

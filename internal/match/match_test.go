@@ -66,11 +66,7 @@ func TestMatch(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			m, err := match.New(c.rule)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ip, ok := m.Match(match.Parse([]byte(c.line)))
+			ip, ok := match.New(c.rule).Match(match.Parse([]byte(c.line)))
 			got := ""
 			if ok {
 				got = ip.String()

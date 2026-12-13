@@ -147,7 +147,7 @@ func TestIPv6GroupedByPrefix64(t *testing.T) {
 	if want := netip.MustParsePrefix("2001:db8::/64"); b.Key != want {
 		t.Errorf("key = %v, want %v", b.Key, want)
 	}
-	if !e.Banned(netip.MustParseAddr("2001:db8::ffff"), t0) {
+	if _, ok := e.Banned(netip.MustParseAddr("2001:db8::ffff"), t0); !ok {
 		t.Error("another address of the banned /64 is not banned")
 	}
 }
@@ -160,14 +160,14 @@ func TestManualBanReplacesAndUnbanClearsHistory(t *testing.T) {
 	if manual.Rule != "manual" || manual.Step != 0 || !manual.Expires.IsZero() {
 		t.Errorf("manual ban = %+v, want rule manual, step 0, no expiry", manual)
 	}
-	if !e.Banned(ip, t0.Add(100*week)) {
+	if _, ok := e.Banned(ip, t0.Add(100*week)); !ok {
 		t.Error("permanent ban expired")
 	}
 
 	if _, ok := e.Unban(ip); !ok {
 		t.Fatal("Unban found no ban")
 	}
-	if e.Banned(ip, t0) {
+	if _, ok := e.Banned(ip, t0); ok {
 		t.Error("still banned after Unban")
 	}
 	if b := sshBan(t, e, ip, t0); b.Step != 1 {

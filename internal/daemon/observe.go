@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/andriykohut/denyd/internal/ban"
@@ -126,7 +125,7 @@ func (d *Daemon) BanIP(ip netip.Addr, dur time.Duration, now time.Time) (BanView
 		}
 		return BanView{}, fmt.Errorf("refusing to ban %s: %s address", ip, reason)
 	}
-	old, replacing := d.activeBan(ip, now)
+	old, replacing := d.engine.Banned(ip, now)
 	b := d.engine.Ban(ip, dur, now)
 	v := d.view(b)
 	duration := "permanent"
@@ -146,22 +145,12 @@ func (d *Daemon) BanIP(ip netip.Addr, dur time.Duration, now time.Time) (BanView
 	return v, errors.Join(errs...)
 }
 
-func (d *Daemon) activeBan(ip netip.Addr, now time.Time) (ban.Ban, bool) {
-	key := ban.KeyOf(ip)
-	active := d.engine.Active(now)
-	i := slices.IndexFunc(active, func(b ban.Ban) bool { return b.Key == key })
-	if i < 0 {
-		return ban.Ban{}, false
-	}
-	return active[i], true
-}
-
 // UnbanIP lifts the ban on the range of ip, logs that and returns the ban. It
 // returns an error when there is none, and when nft fails to remove it, in
 // which case the ban stays in force and recorded.
 func (d *Daemon) UnbanIP(ip netip.Addr, now time.Time) (BanView, error) {
 	ip = ip.Unmap()
-	b, ok := d.activeBan(ip, now)
+	b, ok := d.engine.Banned(ip, now)
 	if !ok {
 		return BanView{}, fmt.Errorf("%s is not banned", ip)
 	}
@@ -222,11 +211,7 @@ func (d *Daemon) Bans(now time.Time) []BanView {
 
 func (d *Daemon) view(b ban.Ban) BanView {
 	country, _ := tableLookup(d.snap.Load().countries, b.Key.Addr())
-	ip := b.Key.Addr().String()
-	if !b.Key.IsSingleIP() {
-		ip = b.Key.String()
-	}
-	return BanView{IP: ip, Country: country, Rule: b.Rule, Since: b.Since, Expires: b.Expires, Step: b.Step}
+	return BanView{IP: ban.KeyText(b.Key), Country: country, Rule: b.Rule, Since: b.Since, Expires: b.Expires, Step: b.Step}
 }
 
 // saveState writes the bans, ban history and hit counts to the state file, except in

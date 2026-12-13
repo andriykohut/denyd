@@ -98,8 +98,7 @@ func (d *Daemon) control(req Request, now time.Time) (Response, error) {
 		bans, err := d.controlBan(req, now)
 		return Response{Bans: bans}, err
 	case "unban":
-		bans, err := d.controlUnban(req, now)
-		return Response{Bans: bans}, err
+		return Response{}, d.controlUnban(req, now)
 	case "why":
 		ip, err := netip.ParseAddr(req.IP)
 		if err != nil {
@@ -128,13 +127,13 @@ func (d *Daemon) controlBan(req Request, now time.Time) ([]BanView, error) {
 	return []BanView{b}, nil
 }
 
-func (d *Daemon) controlUnban(req Request, now time.Time) ([]BanView, error) {
+func (d *Daemon) controlUnban(req Request, now time.Time) error {
 	ip, err := parseTarget(req.IP)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	_, err = d.UnbanIP(ip, now)
-	return nil, err
+	return err
 }
 
 // ParseBanLength reads a ban length in the config's duration syntax. Zero and
@@ -150,8 +149,8 @@ func ParseBanLength(s string) (time.Duration, error) {
 	return time.Duration(length), nil
 }
 
-// parseTarget reads an address, or an IPv6 /64 prefix as "bans" lists it, which
-// it replaces by its network address: the same ban key.
+// parseTarget reads an address, or an IPv6 /64 prefix as [ban.KeyText] writes
+// it, which it replaces by its network address: the same ban key.
 func parseTarget(s string) (netip.Addr, error) {
 	if ip, err := netip.ParseAddr(s); err == nil {
 		return ip, nil

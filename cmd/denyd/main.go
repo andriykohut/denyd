@@ -75,10 +75,7 @@ func usageExit() {
 func run(args []string) error {
 	flags := flag.NewFlagSet("run", flag.ExitOnError)
 	configPath := flags.String("config", defaultConfig, "config `file`")
-	flags.Parse(args)
-	if flags.NArg() > 0 {
-		usageExit()
-	}
+	parseWithArgs(flags, args, 0)
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
@@ -104,10 +101,7 @@ func run(args []string) error {
 func validate(args []string) error {
 	flags := flag.NewFlagSet("validate", flag.ExitOnError)
 	configPath := flags.String("config", defaultConfig, "config `file`")
-	flags.Parse(args)
-	if flags.NArg() > 0 {
-		usageExit()
-	}
+	parseWithArgs(flags, args, 0)
 	_, err := config.Load(*configPath)
 	return err
 }
@@ -166,11 +160,7 @@ func parseWithArgs(flags *flag.FlagSet, args []string, n int) []string {
 }
 
 func listBans(args []string) error {
-	flags := flag.NewFlagSet("bans", flag.ExitOnError)
-	flags.Parse(args)
-	if flags.NArg() > 0 {
-		usageExit()
-	}
+	parseWithArgs(flag.NewFlagSet("bans", flag.ExitOnError), args, 0)
 
 	resp, err := call(daemon.Request{Cmd: "bans"})
 	if err != nil {

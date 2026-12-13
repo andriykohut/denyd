@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -204,7 +203,14 @@ func (d *Daemon) refreshLists(ctx context.Context, now time.Time, lists []*sourc
 		tried = true
 		sum := sha256.Sum256([]byte(s.name))
 		path := filepath.Join(d.stateDir, "lists", fmt.Sprintf("%x.txt", sum[:8]))
-		ranges, err := netlist.Refresh(ctx, d.client, s.name, path, s.every, parseList)
+		// After the first pass the schedule alone decides. The stored copy is
+		// always a little younger than the attempt that wrote it, so judging by
+		// its age would skip every other due download.
+		maxAge := s.every
+		if !s.attempted.IsZero() {
+			maxAge = time.Nanosecond
+		}
+		ranges, err := netlist.Refresh(ctx, d.client, s.name, path, maxAge, netlist.ParseList)
 		// A failure that loaded nothing keeps the previous ranges.
 		if err == nil || len(ranges) > 0 {
 			s.ranges = ranges
@@ -213,8 +219,6 @@ func (d *Daemon) refreshLists(ctx context.Context, now time.Time, lists []*sourc
 	}
 	return tried, errors.Join(errs...)
 }
-
-func parseList(r io.Reader) ([]netlist.Range, error) { return netlist.ParseList(r, "") }
 
 // record stores the outcome of an attempt on s. The third failure in a row
 // opens the problem "download:<name>" and the next success closes it.
@@ -313,7 +317,7 @@ func (d *Daemon) replaceSet(name string, rs []netlist.Range, now time.Time) erro
 func (d *Daemon) rebuildAllow(next *snapshot, now time.Time) error {
 	var allowed []netlist.Range
 	for _, p := range d.cfg.AllowPrefixes {
-		allowed = append(allowed, netlist.PrefixRange(p, ""))
+		allowed = append(allowed, netlist.PrefixRange(p))
 	}
 	allowed = append(allowed, rangesOf(d.hosts)...)
 	neverBlock := netlist.Merge(rangesOf(d.neverBlock))
@@ -361,7 +365,7 @@ func (d *Daemon) verdict(ip netip.Addr, now time.Time) Verdict {
 		}
 		return allow(reason)
 	}
-	if d.engine.Banned(ip, now) {
+	if _, banned := d.engine.Banned(ip, now); banned {
 		return deny("banned")
 	}
 	if reason := d.listed(s, ip); reason != "" {
@@ -430,7 +434,7 @@ func (d *Daemon) Why(ip netip.Addr, now time.Time) WhyView {
 		Blocklists: s.blocklistsWith(ip),
 		DryRun:     d.cfg.DryRun,
 	}
-	if b, ok := d.activeBan(ip, now); ok {
+	if b, ok := d.engine.Banned(ip, now); ok {
 		v := d.view(b)
 		w.Ban = &v
 	}

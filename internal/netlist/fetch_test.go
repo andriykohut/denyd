@@ -3,7 +3,6 @@ package netlist_test
 import (
 	"bytes"
 	"compress/gzip"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,8 +15,6 @@ import (
 )
 
 const twoRanges = "203.0.113.0/24\n198.51.100.0/24\n"
-
-func parseList(r io.Reader) ([]netlist.Range, error) { return netlist.ParseList(r, "test") }
 
 func serve(t *testing.T, status int, body []byte) string {
 	t.Helper()
@@ -47,7 +44,7 @@ func TestRefreshDownloadsMissingEmptyOrFutureFile(t *testing.T) {
 	}
 
 	for _, path := range []string{filepath.Join(t.TempDir(), "lists", "list.txt"), existingCopy(t, ""), future} {
-		rs, err := netlist.Refresh(t.Context(), http.DefaultClient, url, path, 24*time.Hour, parseList)
+		rs, err := netlist.Refresh(t.Context(), http.DefaultClient, url, path, 24*time.Hour, netlist.ParseList)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -64,7 +61,7 @@ func TestRefreshKeepsCopyOnHTMLErrorPage(t *testing.T) {
 	url := serve(t, 200, []byte("<html>oops</html>"))
 	path := existingCopy(t, twoRanges)
 
-	rs, err := netlist.Refresh(t.Context(), http.DefaultClient, url, path, time.Nanosecond, parseList)
+	rs, err := netlist.Refresh(t.Context(), http.DefaultClient, url, path, time.Nanosecond, netlist.ParseList)
 	if err == nil {
 		t.Error("want an error for a download with no ranges")
 	}
@@ -83,7 +80,7 @@ func TestRefreshKeepsCopyOnShrink(t *testing.T) {
 	url := serve(t, 200, []byte("203.0.113.0/24\n"))
 	path := existingCopy(t, "198.51.100.0/24\n192.0.2.0/24\n203.0.113.0/25\n203.0.113.128/25\n")
 
-	rs, err := netlist.Refresh(t.Context(), http.DefaultClient, url, path, time.Nanosecond, parseList)
+	rs, err := netlist.Refresh(t.Context(), http.DefaultClient, url, path, time.Nanosecond, netlist.ParseList)
 	if err == nil {
 		t.Error("want an error for a download that lost most of the ranges")
 	}
@@ -96,7 +93,7 @@ func TestRefreshKeepsCopyOn404(t *testing.T) {
 	url := serve(t, 404, []byte(twoRanges))
 	path := existingCopy(t, twoRanges)
 
-	rs, err := netlist.Refresh(t.Context(), http.DefaultClient, url, path, time.Nanosecond, parseList)
+	rs, err := netlist.Refresh(t.Context(), http.DefaultClient, url, path, time.Nanosecond, netlist.ParseList)
 	if err == nil {
 		t.Error("want an error for a 404")
 	}
@@ -112,7 +109,7 @@ func TestRefreshSkipsFreshFile(t *testing.T) {
 	t.Cleanup(srv.Close)
 	path := existingCopy(t, twoRanges)
 
-	rs, err := netlist.Refresh(t.Context(), http.DefaultClient, srv.URL, path, 24*time.Hour, parseList)
+	rs, err := netlist.Refresh(t.Context(), http.DefaultClient, srv.URL, path, 24*time.Hour, netlist.ParseList)
 	if err != nil {
 		t.Fatal(err)
 	}
