@@ -30,6 +30,7 @@ const (
 const usage = `usage: denyd <command> [arguments]
 
   run [-config file]      run the daemon
+  validate [-config file] check the config as run would, then exit
   ban <ip> [-for 1d]      ban an address, for good unless -for is given
   unban <ip>              lift a ban
   bans                    list the bans in force
@@ -48,12 +49,13 @@ func main() {
 		return
 	}
 	commands := map[string]func(args []string) error{
-		"run":   run,
-		"ban":   banIP,
-		"unban": unbanIP,
-		"bans":  listBans,
-		"why":   why,
-		"test":  testRule,
+		"run":      run,
+		"validate": validate,
+		"ban":      banIP,
+		"unban":    unbanIP,
+		"bans":     listBans,
+		"why":      why,
+		"test":     testRule,
 	}
 	command, ok := commands[os.Args[1]]
 	if !ok {
@@ -94,6 +96,20 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	return d.Run(ctx, controlSocket)
+}
+
+// validate is `denyd validate`. It returns the error run would give for the
+// config, owner and mode included, and nil for a valid one, printing nothing.
+// It neither touches nftables nor talks to a running daemon.
+func validate(args []string) error {
+	flags := flag.NewFlagSet("validate", flag.ExitOnError)
+	configPath := flags.String("config", defaultConfig, "config `file`")
+	flags.Parse(args)
+	if flags.NArg() > 0 {
+		usageExit()
+	}
+	_, err := config.Load(*configPath)
+	return err
 }
 
 // logOptions leaves out the time when stderr goes to the journal, which

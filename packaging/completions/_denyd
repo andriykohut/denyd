@@ -5,6 +5,7 @@
 local curcontext=$curcontext state ret=1
 local -a line commands=(
 	'run:run the daemon'
+	'validate:check the config, then exit'
 	'ban:ban an address'
 	'unban:lift a ban'
 	'bans:list the bans in force'
@@ -27,7 +28,7 @@ shift words
 # once a - is typed. The usual one-space action would list the flags but stop
 # Tab from inserting them.
 case $words[1] in
-run)
+run | validate)
 	_arguments '-config[config file]:file:_files' '*: :()'
 	;;
 ban)

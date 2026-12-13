@@ -26,12 +26,13 @@ end
 
 complete -c denyd -f
 complete -c denyd -n '__denyd_at ""' -a run -d 'run the daemon'
+complete -c denyd -n '__denyd_at ""' -a validate -d 'check the config, then exit'
 complete -c denyd -n '__denyd_at ""' -a ban -d 'ban an address'
 complete -c denyd -n '__denyd_at ""' -a unban -d 'lift a ban'
 complete -c denyd -n '__denyd_at ""' -a bans -d 'list the bans in force'
 complete -c denyd -n '__denyd_at ""' -a why -d 'say whether an address is blocked, and why'
 complete -c denyd -n '__denyd_at ""' -a test -d 'show what a rule matches in a log'
 complete -c denyd -n '__denyd_at ""' -a help -d 'print the usage'
-complete -c denyd -n '__denyd_at run; or __denyd_at test' -o config -r -F -d 'config file'
+complete -c denyd -n '__denyd_at run; or __denyd_at validate; or __denyd_at test' -o config -r -F -d 'config file'
 complete -c denyd -n '__denyd_at ban' -o for -x -d 'ban length, such as 12h or 1d'
 complete -c denyd -n '__denyd_at test 1' -F -a - -d 'standard input'
