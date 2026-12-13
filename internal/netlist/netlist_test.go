@@ -71,32 +71,32 @@ func TestParseListFormats(t *testing.T) {
 		{
 			"comments, CIDR and plain address",
 			"# comment\n203.0.113.0/24 ; SBL1\n198.51.100.7\n\n",
-			[]netlist.Range{rng("203.0.113.0", "203.0.113.255", "list"), rng("198.51.100.7", "198.51.100.7", "list")},
+			[]netlist.Range{rng("203.0.113.0", "203.0.113.255", ""), rng("198.51.100.7", "198.51.100.7", "")},
 		},
 		{
 			"host bits are masked",
 			"203.0.113.5/24\n2001:db8::1/32\n",
 			[]netlist.Range{
-				rng("203.0.113.0", "203.0.113.255", "list"),
-				rng("2001:db8::", "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff", "list"),
+				rng("203.0.113.0", "203.0.113.255", ""),
+				rng("2001:db8::", "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff", ""),
 			},
 		},
 		{
 			"Spamhaus JSON with metadata line",
 			`{"cidr":"1.10.16.0/20","sblid":"SBL256894","rir":"apnic"}` + "\n" +
 				`{"type":"metadata","timestamp":1700000000,"size":1,"records":1,"copyright":"(c) The Spamhaus Project SLU"}` + "\n",
-			[]netlist.Range{rng("1.10.16.0", "1.10.31.255", "list")},
+			[]netlist.Range{rng("1.10.16.0", "1.10.31.255", "")},
 		},
-		{"zone is dropped", "2001:db8::7%eth0\n", []netlist.Range{rng("2001:db8::7", "2001:db8::7", "list")}},
+		{"zone is dropped", "2001:db8::7%eth0\n", []netlist.Range{rng("2001:db8::7", "2001:db8::7", "")}},
 		{"HTML error page", "<html>error</html>", nil},
 		{
 			"line of 1 MiB",
 			strings.Repeat("x", 1<<20) + "\n203.0.113.7\n",
-			[]netlist.Range{rng("203.0.113.7", "203.0.113.7", "list")},
+			[]netlist.Range{rng("203.0.113.7", "203.0.113.7", "")},
 		},
 	}
 	for _, tt := range tests {
-		got, err := netlist.ParseList(strings.NewReader(tt.input), "list")
+		got, err := netlist.ParseList(strings.NewReader(tt.input))
 		if err != nil {
 			t.Errorf("%s: unexpected error %v", tt.name, err)
 		}

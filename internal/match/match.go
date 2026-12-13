@@ -4,9 +4,9 @@ package match
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/andriykohut/denyd/internal/config"
@@ -35,16 +35,15 @@ type Matcher struct {
 	ipGroup int
 }
 
-func New(r config.Rule) (*Matcher, error) {
+// New returns the matcher for r. It panics when r.Regex does not compile, which
+// config.Parse rules out.
+func New(r config.Rule) *Matcher {
 	m := &Matcher{rule: r}
 	if r.Regex != "" {
-		re, err := regexp.Compile(r.Regex)
-		if err != nil {
-			return nil, fmt.Errorf("rule %q: %w", r.Name, err)
-		}
+		re := regexp.MustCompile(r.Regex)
 		m.regex, m.ipGroup = re, re.SubexpIndex("ip")
 	}
-	return m, nil
+	return m
 }
 
 // Match returns the address the rule finds in l, or false when the line does
@@ -132,12 +131,7 @@ func satisfies(value any, c config.Condition) bool {
 		text, ok := value.(string)
 		return ok && c.Regex.MatchString(text)
 	}
-	for _, want := range c.Values {
-		if equal(value, want) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(c.Values, func(want any) bool { return equal(value, want) })
 }
 
 // equal reports whether a decoded JSON value equals a decoded TOML value. A

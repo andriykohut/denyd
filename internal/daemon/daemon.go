@@ -29,13 +29,12 @@ const (
 )
 
 // Options configures New. Nft applies a script to nftables; in production it
-// is nft.Run. A nil HTTPClient means a client with a one-minute timeout, a nil
-// Logger discards everything, and a nil InterfaceAddrs means net.InterfaceAddrs.
+// is nft.Run. A nil Logger discards everything, and a nil InterfaceAddrs means
+// net.InterfaceAddrs.
 type Options struct {
 	Config         *config.Config
 	StateDir       string
 	Nft            func(script string) error
-	HTTPClient     *http.Client
 	Logger         *slog.Logger
 	InterfaceAddrs func() ([]net.Addr, error)
 }
@@ -101,21 +100,17 @@ type ruleMatcher struct {
 
 // New builds a Daemon. Outside dry-run it restores the bans and hit counts in
 // <StateDir>/state.json; in dry-run it starts empty and never touches the file.
-// It fails when a rule's regular expression does not compile.
+// It fails when that file cannot be read or parsed.
 func New(o Options) (*Daemon, error) {
 	cfg := o.Config
-	rules, err := ruleMatchers(cfg.Rules)
-	if err != nil {
-		return nil, err
-	}
 	d := &Daemon{
 		cfg:        cfg,
 		stateDir:   o.StateDir,
 		nft:        o.Nft,
-		client:     o.HTTPClient,
+		client:     &http.Client{Timeout: time.Minute},
 		log:        o.Logger,
 		metrics:    newMetrics(cfg.Rules),
-		rules:      rules,
+		rules:      ruleMatchers(cfg.Rules),
 		lookup:     lookupHost,
 		dbip:       source{name: "db-ip", every: dbipEvery},
 		countries:  netlist.NewTable(nil),
@@ -123,9 +118,6 @@ func New(o Options) (*Daemon, error) {
 		neverBlock: listSources(cfg.NeverBlock),
 
 		interfaceAddrs: o.InterfaceAddrs,
-	}
-	if d.client == nil {
-		d.client = &http.Client{Timeout: time.Minute}
 	}
 	if d.log == nil {
 		d.log = slog.New(slog.DiscardHandler)
@@ -142,6 +134,7 @@ func New(o Options) (*Daemon, error) {
 
 	st := ban.State{Version: 1}
 	if !cfg.DryRun {
+		var err error
 		if st, err = ban.LoadState(filepath.Join(o.StateDir, stateFile)); err != nil {
 			return nil, fmt.Errorf("load state: %w", err)
 		}
@@ -151,16 +144,12 @@ func New(o Options) (*Daemon, error) {
 	return d, nil
 }
 
-func ruleMatchers(rules []config.Rule) (map[string][]ruleMatcher, error) {
+func ruleMatchers(rules []config.Rule) map[string][]ruleMatcher {
 	bySource := map[string][]ruleMatcher{}
 	for _, r := range rules {
-		m, err := match.New(r)
-		if err != nil {
-			return nil, err
-		}
-		bySource[r.Source] = append(bySource[r.Source], ruleMatcher{rule: r, matcher: m})
+		bySource[r.Source] = append(bySource[r.Source], ruleMatcher{rule: r, matcher: match.New(r)})
 	}
-	return bySource, nil
+	return bySource
 }
 
 func lookupHost(ctx context.Context, host string) ([]netip.Addr, error) {

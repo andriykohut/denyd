@@ -56,10 +56,7 @@ func runTest(cfg *config.Config, name string, in io.Reader, out io.Writer) error
 		return fmt.Errorf("no rule %q", name)
 	}
 	rule := cfg.Rules[i]
-	matcher, err := match.New(rule)
-	if err != nil {
-		return err
-	}
+	matcher := match.New(rule)
 
 	hits := map[netip.Prefix]int{}
 	lines := bufio.NewScanner(in)
@@ -88,20 +85,11 @@ func runTest(cfg *config.Config, name string, in io.Reader, out io.Writer) error
 		if hits[r] == 1 {
 			count = "1 hit"
 		}
-		fmt.Fprintf(out, "%s\t%s", rangeText(r), count)
+		fmt.Fprintf(out, "%s\t%s", ban.KeyText(r), count)
 		if hits[r] >= rule.Hits {
 			fmt.Fprintf(out, "\treaches threshold (%d)", rule.Hits)
 		}
 		fmt.Fprintln(out)
 	}
 	return nil
-}
-
-// rangeText renders a ban key as `denyd bans` does: the address for IPv4, the
-// /64 prefix for IPv6.
-func rangeText(key netip.Prefix) string {
-	if key.IsSingleIP() {
-		return key.Addr().String()
-	}
-	return key.String()
 }

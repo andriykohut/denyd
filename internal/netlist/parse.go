@@ -53,25 +53,25 @@ func dbipRange(row []string) (Range, error) {
 	return Range{from, to, row[2]}, nil
 }
 
-// ParseList reads a blocklist, labelling each range with label. A line is a
+// ParseList reads a blocklist, leaving each range unlabelled. A line is a
 // plain address, a CIDR (host bits are masked off) or a Spamhaus JSON object
 // with a "cidr" field. Text after # or ; is a comment. Lines that are none of
 // these are skipped, so a response that is not a list, such as an HTML error
 // page, gives no ranges and no error. The error is non-nil only if reading
 // fails or a line is longer than 2 MiB.
-func ParseList(r io.Reader, label string) ([]Range, error) {
+func ParseList(r io.Reader) ([]Range, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(nil, maxLineSize)
 	var rs []Range
 	for scanner.Scan() {
-		if rng, ok := parseListLine(scanner.Text(), label); ok {
+		if rng, ok := parseListLine(scanner.Text()); ok {
 			rs = append(rs, rng)
 		}
 	}
 	return rs, scanner.Err()
 }
 
-func parseListLine(line, label string) (Range, bool) {
+func parseListLine(line string) (Range, bool) {
 	if i := strings.IndexAny(line, "#;"); i >= 0 {
 		line = line[:i]
 	}
@@ -87,11 +87,11 @@ func parseListLine(line, label string) (Range, bool) {
 		line = object.CIDR
 	}
 	if prefix, err := netip.ParsePrefix(line); err == nil {
-		return PrefixRange(prefix, label), true
+		return PrefixRange(prefix), true
 	}
 	if addr, err := netip.ParseAddr(line); err == nil {
 		addr = addr.WithZone("")
-		return Range{addr, addr, label}, true
+		return Range{From: addr, To: addr}, true
 	}
 	return Range{}, false
 }
