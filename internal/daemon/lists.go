@@ -203,7 +203,14 @@ func (d *Daemon) refreshLists(ctx context.Context, now time.Time, lists []*sourc
 		tried = true
 		sum := sha256.Sum256([]byte(s.name))
 		path := filepath.Join(d.stateDir, "lists", fmt.Sprintf("%x.txt", sum[:8]))
-		ranges, err := netlist.Refresh(ctx, d.client, s.name, path, s.every, netlist.ParseList)
+		// After the first pass the schedule alone decides. The stored copy is
+		// always a little younger than the attempt that wrote it, so judging by
+		// its age would skip every other due download.
+		maxAge := s.every
+		if !s.attempted.IsZero() {
+			maxAge = time.Nanosecond
+		}
+		ranges, err := netlist.Refresh(ctx, d.client, s.name, path, maxAge, netlist.ParseList)
 		// A failure that loaded nothing keeps the previous ranges.
 		if err == nil || len(ranges) > 0 {
 			s.ranges = ranges
