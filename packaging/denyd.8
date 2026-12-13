@@ -1,4 +1,4 @@
-.Dd December 12, 2026
+.Dd December 13, 2026
 .Dt DENYD 8
 .Os Linux
 .Sh NAME
@@ -7,6 +7,9 @@
 .Sh SYNOPSIS
 .Nm
 .Cm run
+.Op Fl config Ar file
+.Nm
+.Cm validate
 .Op Fl config Ar file
 .Nm
 .Cm ban
@@ -114,6 +117,23 @@ Log messages go to standard error.
 When systemd connects standard error to the journal, which it signals with
 .Ev JOURNAL_STREAM ,
 the messages leave out the time, which the journal records.
+.It Cm validate Op Fl config Ar file
+Check the configuration in
+.Ar file ,
+by default
+.Pa /etc/denyd/denyd.toml ,
+as
+.Cm run
+does when it starts, the file's owner and mode included.
+It prints nothing when the configuration is valid, and otherwise the error
+.Cm run
+would report.
+It neither touches nftables nor talks to the running daemon.
+It does not open the HTTP listener either, so a
+.Va listen
+address that cannot be used shows only when
+.Cm run
+starts.
 .It Cm ban Oo Fl for Ar duration Oc Ar address
 Ban
 .Ar address
@@ -309,6 +329,14 @@ The configuration is a TOML file, by default
 It is read once, when
 .Cm run
 starts, so a change takes effect when the daemon is restarted.
+Check a change with
+.Cm validate
+before restarting: a configuration that
+.Cm run
+refuses leaves no daemon running, so until it is fixed no new bans are made,
+and a reverse proxy set up as under
+.Sx EXAMPLES
+lets every request through.
 An unknown key is an error, and so is a value that breaks a constraint below.
 The message names the key or the rule.
 .Pp

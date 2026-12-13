@@ -11,11 +11,11 @@ _denyd() {
 		return
 	fi
 	if ((COMP_CWORD == 1)); then
-		mapfile -t COMPREPLY < <(compgen -W 'run ban unban bans why test help' -- "$cur")
+		mapfile -t COMPREPLY < <(compgen -W 'run validate ban unban bans why test help' -- "$cur")
 		return
 	fi
 	case ${COMP_WORDS[1]} in
-	run | test) flag=-config ;;
+	run | validate | test) flag=-config ;;
 	ban) flag=-for ;;
 	*) return ;;
 	esac

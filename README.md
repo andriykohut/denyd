@@ -49,7 +49,10 @@ and deletes its nftables table.
 
 The installed config is a copy of [`examples/denyd.toml`](examples/denyd.toml).
 denyd refuses to start if the file is not owned by root or if group or others
-can write to it. Changes take effect when denyd restarts.
+can write to it. Changes take effect when denyd restarts. Run
+`sudo denyd validate` before restarting: it checks the config as denyd would at
+start, prints nothing if the config is valid, and leaves the running daemon
+alone.
 
 Full reference: `man denyd`.
 
@@ -260,6 +263,7 @@ include the `auth_request` and `realip` modules.
 usage: denyd <command> [arguments]
 
   run [-config file]      run the daemon
+  validate [-config file] check the config as run would, then exit
   ban <ip> [-for 1d]      ban an address, for good unless -for is given
   unban <ip>              lift a ban
   bans                    list the bans in force
