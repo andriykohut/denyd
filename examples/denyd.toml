@@ -77,3 +77,49 @@ regex  = '^(?P<ip>\S+) \S+ \S+ \[[^\]]+\] "[^"]*" (?:401|403) '
 hits   = 10
 within = "5m"
 ban    = ["1h", "1d"]
+
+# Requests for files that hold secrets at the top of a site: version control,
+# .env and credential files, shell history, editor and AI tool settings. No site
+# serves them there, so one request bans, whatever the answer, and within does
+# not matter. Deeper paths, such as files in a git forge's repositories, and the
+# query string do not count.
+[[rule]]
+name   = "caddy-secret-files"
+source = "/var/log/caddy/access.log"
+ip     = "request.client_ip"
+when   = { "request.uri" = { regex = '(?i)^/+(?:\.(?:env|git|svn|hg|bzr|cvs|aws|azure|ssh|docker|kube|vscode|idea|config|cache|ds_store|htaccess|htpasswd|bash_history|sh_history|mysql_history|history|bashrc|profile|rhosts|forward|netrc|npmrc|pypirc|pgpass|passwd|pwd|s3cfg|msmtprc|subversion|listing|perf|jupyter|lanproxy|cordova|deployment-config|claude|codex|cursor|gemini|aider|mcp|dev\.vars)|secrets\.(?:json|ya?ml)|aws-key\.ya?ml|config/aws\.ya?ml|aws/credentials|claude_desktop_config\.json|openai-api-key\.json|_wpeprivate/)' } }
+hits   = 1
+within = "1m"
+ban    = ["1d", "1w"]
+
+# Requests for software this server does not run: PHP and other scripts,
+# WordPress, phpMyAdmin, webmail, Java admin pages, and router and VPN logins.
+# Delete the rule, or that part of the pattern, if the server runs any of them
+# or ran them recently: crawlers keep fetching old links. It takes two requests
+# in a day, so one stale link to /index.php does not ban.
+[[rule]]
+name   = "caddy-software-probes"
+source = "/var/log/caddy/access.log"
+ip     = "request.client_ip"
+when   = { "request.uri" = { regex = '(?i)^[^?]*(?:\.(?:php\d*|phtml|aspx?|jsp|cgi)(?:[/.~?]|$)|/(?:wp-admin|wp-login|wp-json|wp-config[^/?]*|wp-content/plugins|wp-content/debug\.log|wordpress|phpmyadmin|pma|myadmin|mysqladmin|vendor/phpunit|composer\.(?:json|lock)|roundcube|horde|(?:v-?)?webmail|cgi-bin|actuator|solr|manager/html|boaform|\+cscoe\+|dana-na)(?:[/?]|$))' } }
+hits   = 2
+within = "1d"
+ban    = ["1d", "1w"]
+
+# The same paths as caddy-secret-files, in nginx's combined log format.
+[[rule]]
+name   = "nginx-secret-files"
+source = "/var/log/nginx/access.log"
+regex  = '(?i)^(?P<ip>\S+) \S+ \S+ \[[^\]]+\] "[a-z]+ (?:https?://[^/ "]*)?/+(?:\.(?:env|git|svn|hg|bzr|cvs|aws|azure|ssh|docker|kube|vscode|idea|config|cache|ds_store|htaccess|htpasswd|bash_history|sh_history|mysql_history|history|bashrc|profile|rhosts|forward|netrc|npmrc|pypirc|pgpass|passwd|pwd|s3cfg|msmtprc|subversion|listing|perf|jupyter|lanproxy|cordova|deployment-config|claude|codex|cursor|gemini|aider|mcp|dev\.vars)|secrets\.(?:json|ya?ml)|aws-key\.ya?ml|config/aws\.ya?ml|aws/credentials|claude_desktop_config\.json|openai-api-key\.json|_wpeprivate/)'
+hits   = 1
+within = "1m"
+ban    = ["1d", "1w"]
+
+# The same paths as caddy-software-probes, in nginx's combined log format.
+[[rule]]
+name   = "nginx-software-probes"
+source = "/var/log/nginx/access.log"
+regex  = '(?i)^(?P<ip>\S+) \S+ \S+ \[[^\]]+\] "[a-z]+ [^ ?"]*(?:\.(?:php\d*|phtml|aspx?|jsp|cgi)[/.~? "]|/(?:wp-admin|wp-login|wp-json|wp-config[^/? "]*|wp-content/plugins|wp-content/debug\.log|wordpress|phpmyadmin|pma|myadmin|mysqladmin|vendor/phpunit|composer\.(?:json|lock)|roundcube|horde|(?:v-?)?webmail|cgi-bin|actuator|solr|manager/html|boaform|\+cscoe\+|dana-na)[/? "])'
+hits   = 2
+within = "1d"
+ban    = ["1d", "1w"]
