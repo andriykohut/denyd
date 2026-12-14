@@ -10,7 +10,7 @@
 set -eu
 
 image=$1
-max_exposure=${MAX_EXPOSURE:-3.0}
+max_exposure=${MAX_EXPOSURE:-2.2}
 root=$(cd "$(dirname "$0")/.." && pwd)
 name=denyd-sandbox-$$
 tag=denyd-sandbox:$(echo "$image" | tr ':/' '--')
