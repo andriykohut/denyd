@@ -399,6 +399,13 @@ A socket is created with mode 0666, so that any local user can connect, as
 to a loopback port; the endpoints change nothing.
 A socket left by an earlier run is replaced, but not one that a running daemon
 answers on.
+The packaged unit lets
+.Nm
+create a socket only in
+.Pa /run/denyd/
+and listen on a port only from 1024 up; see
+.Sx FILES
+for exceptions.
 .El
 .Ss [allow]\&
 Addresses that are never banned and never blocked.
@@ -564,6 +571,13 @@ A file that exists when
 starts is followed from its end, and one that does not exist yet is read from
 its first line when it appears, as after a rotation.
 A file that is missing at start is logged as a warning.
+The packaged unit hides home directories, so a file under
+.Pa /home ,
+.Pa /root
+or
+.Pa /run/user
+is logged as missing until an exception is added; see
+.Sx FILES .
 .It Va unit Pq Em string
 Only for
 .Li journald
@@ -767,6 +781,34 @@ with mode 0600.
 .It Pa /usr/lib/systemd/system/denyd.service
 The systemd unit, which the package installs but does not enable.
 An upgrade of the package restarts denyd if it is running.
+The unit runs
+.Nm
+in a sandbox: with only the capabilities
+.Dv CAP_NET_ADMIN
+and
+.Dv CAP_DAC_READ_SEARCH ,
+writing only to
+.Pa /var/lib/denyd/
+and
+.Pa /run/denyd/ ,
+with home directories hidden, and with only the system calls of systemd's
+.Li @system-service
+set.
+Exceptions go in a drop-in made with
+.Ql systemctl edit denyd ,
+which upgrades leave alone:
+.Li ProtectHome=read-only
+for a log under a home directory,
+.Li ReadWritePaths=
+naming the existing directory of a
+.Va listen
+socket outside
+.Pa /run/denyd/ ,
+and
+.Li CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+for a
+.Va listen
+port below 1024.
 .It Pa /usr/share/doc/denyd/examples/
 An example configuration and sample logs, in
 .Pa testdata/ ,
