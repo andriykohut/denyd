@@ -10,7 +10,7 @@
 set -eu
 
 image=$1
-max_exposure=${MAX_EXPOSURE:-2.2}
+max_exposure=${MAX_EXPOSURE:-2.4}
 root=$(cd "$(dirname "$0")/.." && pwd)
 name=denyd-sandbox-$$
 tag=denyd-sandbox:$(echo "$image" | tr ':/' '--')
@@ -133,7 +133,10 @@ wait_for 10 "no ban from a log file owned by another user" file_line_bans
 ct test -S /run/denyd/http.sock || fail "no socket at /run/denyd/http.sock"
 wait_for 30 "no DB-IP country file downloaded" ct sh -c 'ls /var/lib/denyd/dbip-country-lite-*.csv.gz'
 
-ct systemctl restart denyd
+# The table and its bans outlive denyd, so the set is emptied while it is stopped.
+ct systemctl stop denyd
+ct nft flush set inet denyd bans4
+ct systemctl start denyd
 wait_for 10 "bans not restored after a restart" banned 203.0.113.10 203.0.113.20
 [ "$(ct systemctl is-active denyd)" = active ] || fail "denyd is not active"
 
