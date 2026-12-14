@@ -23,3 +23,16 @@ jobs:
         run: >-
           docker run --rm --cap-add NET_ADMIN -v "$PWD:/w" -w /w ubuntu:22.04
           sh -c 'apt-get update -qq && apt-get install -y -qq nftables && ./nft.test -test.v'
+
+  sandbox:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ubuntu:22.04, ubuntu:26.04, debian:12, debian:13, almalinux:9, almalinux:10, fedora:latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+      - run: packaging/test-sandbox.sh ${{ matrix.image }}

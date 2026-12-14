@@ -45,6 +45,25 @@ not enable or start the service.
 An upgrade restarts denyd if it is running. Removing the package stops denyd
 and deletes its nftables table.
 
+The unit runs denyd in a sandbox. It keeps only root's power to change the
+firewall and to read files of any owner: it can write only to `/var/lib/denyd`
+and `/run/denyd`, and it cannot see home directories (`/home`, `/root` and
+`/run/user`). Three setups need an exception:
+
+- A log file under a home directory. Without the exception, denyd logs that
+  the file does not exist and never reads it.
+- A `unix:` socket for `listen` outside `/run/denyd`. denyd fails to start.
+- A `listen` port below 1024. denyd fails to start.
+
+Add the lines you need with `sudo systemctl edit denyd`, which keeps them in a
+drop-in that upgrades leave alone, then restart denyd. `ReadWritePaths` names
+the socket's directory, which must exist:
+
+    [Service]
+    ProtectHome=read-only
+    ReadWritePaths=/run/caddy
+    CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
 ## Configure
 
 The installed config is a copy of [`examples/denyd.toml`](examples/denyd.toml).
@@ -150,8 +169,10 @@ The snippets below run on the same host as denyd, which listens on its default
 `127.0.0.1:9737`, in front of an app on `127.0.0.1:8080`. They fail open: when
 denyd is not running, or connecting to it or its answer takes more than a
 second, requests go through unchecked. Firewall bans stay in force while denyd
-is down. `listen` also takes `unix:/path/to/socket`; the socket is created with
-mode 0666, so any local user can connect to it, as to the TCP port.
+is down. `listen` also takes a Unix socket, such as `unix:/run/denyd/http.sock`;
+the socket is created with mode 0666, so any local user can connect to it, as
+to the TCP port. A socket in another directory needs an exception in the unit
+(see [Install](#install)).
 
 ### The visitor's address
 
