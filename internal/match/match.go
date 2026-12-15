@@ -4,10 +4,14 @@ package match
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/netip"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/andriykohut/denyd/internal/config"
 )
@@ -30,20 +34,61 @@ func Parse(raw []byte) Line {
 }
 
 type Matcher struct {
-	rule    config.Rule
-	regex   *regexp.Regexp // nil when the rule reads the address from a JSON field
-	ipGroup int
+	rule      config.Rule
+	regex     *regexp.Regexp // nil when the rule reads the address from a JSON field
+	ipGroup   int
+	timeGroup int // -1 when the regex has no group "time"
 }
 
 // New returns the matcher for r. It panics when r.Regex does not compile, which
 // config.Parse rules out.
 func New(r config.Rule) *Matcher {
-	m := &Matcher{rule: r}
+	m := &Matcher{rule: r, timeGroup: -1}
 	if r.Regex != "" {
 		re := regexp.MustCompile(r.Regex)
-		m.regex, m.ipGroup = re, re.SubexpIndex("ip")
+		m.regex, m.ipGroup, m.timeGroup = re, re.SubexpIndex("ip"), re.SubexpIndex("time")
 	}
 	return m
+}
+
+// Timed reports whether the rule can tell when a line was logged: a journald
+// rule always can, a file rule when it names the time.
+func (m *Matcher) Timed() bool {
+	return m.rule.Source == "journald" || m.rule.Time != "" || m.timeGroup >= 0
+}
+
+// Time returns when l, a line that Match accepts, was logged. It fails when the
+// rule is not Timed, or the line's time is missing or does not fit the rule's
+// time_format. now settles the year of a time written without one.
+func (m *Matcher) Time(l Line, now time.Time) (time.Time, error) {
+	var text string
+	switch {
+	case m.rule.Source == "journald":
+		text, _ := l.Fields["__REALTIME_TIMESTAMP"].(string)
+		us, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			return time.Time{}, errors.New("journal entry has no __REALTIME_TIMESTAMP")
+		}
+		return time.UnixMicro(us), nil
+	case m.rule.Time != "":
+		switch v := lookup(l.Fields, m.rule.Time).(type) {
+		case string:
+			text = v
+		case float64:
+			text = strconv.FormatFloat(v, 'f', -1, 64)
+		default:
+			return time.Time{}, fmt.Errorf("no time in field %q", m.rule.Time)
+		}
+	case m.timeGroup >= 0:
+		groups := m.regex.FindStringSubmatch(string(l.Raw))
+		if groups == nil {
+			return time.Time{}, errors.New("the line does not match the rule")
+		}
+		text = groups[m.timeGroup]
+	default:
+		return time.Time{}, fmt.Errorf("rule %q has no time", m.rule.Name)
+	}
+	return m.rule.TimeFormat.Parse(text, now)
 }
 
 // Match returns the address the rule finds in l, or false when the line does
