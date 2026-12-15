@@ -105,6 +105,15 @@ func TestParseRejects(t *testing.T) {
 		"bad allow address":           {"[allow]\naddresses = [\"192.0.2.999\"]", "192.0.2.999"},
 		"listen without port":         {"[http]\nlisten = \"localhost\"", "http.listen"},
 		"listen with relative socket": {"[http]\nlisten = \"unix:http.sock\"", "http.listen"},
+		"time field without format":   {rule(`ip = "a"` + "\ntime = \"ts\""), "needs time_format"},
+		"time group without format":   {rule(`regex = '(?P<ip>\S+) (?P<time>\S+)'`), "needs time_format"},
+		"format without time":         {rule(ipRegex + "\ntime_format = \"%s\""), "time_format needs a time"},
+		"time field on regex rule":    {rule(ipRegex + "\ntime = \"ts\"\ntime_format = \"%s\""), "time is only for rules with ip"},
+		"time group on journald rule": {journald(`regex = '(?P<ip>\S+) (?P<time>\S+)'` + "\ntime_format = \"%s\""), "journal"},
+		"zone name directive":         {rule(`ip = "a"` + "\ntime = \"ts\"\ntime_format = \"%d %b %Y %Z\""), "%Z"},
+		"digit in literal text":       {rule(`ip = "a"` + "\ntime = \"ts\"\ntime_format = \"%Y 1\""), "literal"},
+		"fraction in literal text":    {rule(`ip = "a"` + "\ntime = \"ts\"\ntime_format = \"%Y-%m-%d v.0 %H:%M:%S\""), "literal"},
+		"unix time with more":         {rule(`ip = "a"` + "\ntime = \"ts\"\ntime_format = \"%s %z\""), "%s"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -149,6 +158,51 @@ func TestDurationSyntax(t *testing.T) {
 		}
 		expect(t, tc.text, time.Duration(d), tc.want)
 		expect(t, "format of "+tc.text, config.FormatDuration(time.Duration(d)), tc.formatted)
+	}
+}
+
+func TestTimeFormat(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	newYear := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	utc := time.Date(2026, 12, 12, 9, 14, 1, 0, time.UTC)
+	local := time.Date(2026, 12, 12, 9, 14, 1, 0, time.Local)
+	cases := []struct {
+		format, text string
+		now          time.Time
+		want         time.Time
+	}{
+		{"%d/%b/%Y:%H:%M:%S %z", "12/Dec/2026:09:14:01 +0000", now, utc},
+		{"%Y-%m-%dT%H:%M:%S%z", "2026-12-12T09:14:01Z", now, utc},
+		{"%Y-%m-%dT%H:%M:%S%z", "2026-12-12T10:14:01+01:00", now, utc},
+		{"%Y/%m/%d %H:%M:%S", "2026/12/12 09:14:01", now, local},
+		{"%d/%b/%Y:%H:%M:%S", "12/Dec/2026:09:14:01.123", now, local.Add(123 * time.Millisecond)},
+		{"%s", "1797066841.5", now, time.Unix(1797066841, 5e8)},
+		{"%s%3N", "1797066841500", now, time.Unix(1797066841, 5e8)},
+		{"%b %e %H:%M:%S", "Dec 31 23:59:59", newYear, time.Date(2026, 12, 31, 23, 59, 59, 0, time.Local)},
+		{"%b %e %H:%M:%S", "Jan  1 00:00:01", newYear, time.Date(2027, 1, 1, 0, 0, 1, 0, time.Local)},
+		{"%b %d %H:%M:%S", "Dec  5 09:14:01", now, time.Date(2026, 12, 5, 9, 14, 1, 0, time.Local)},
+	}
+	for _, tc := range cases {
+		var f config.TimeFormat
+		if err := f.UnmarshalText([]byte(tc.format)); err != nil {
+			t.Errorf("%q: %v", tc.format, err)
+			continue
+		}
+		got, err := f.Parse(tc.text, tc.now)
+		if err != nil {
+			t.Errorf("%q with %q: %v", tc.text, tc.format, err)
+		} else if !got.Equal(tc.want) {
+			t.Errorf("%q with %q = %v, want %v", tc.text, tc.format, got, tc.want)
+		}
+	}
+
+	var f config.TimeFormat
+	if err := f.UnmarshalText([]byte(cases[0].format)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.Parse("yesterday", now)
+	if err == nil || !strings.Contains(err.Error(), "yesterday") || !strings.Contains(err.Error(), cases[0].format) {
+		t.Errorf("error = %v, want one naming the text and the format", err)
 	}
 }
 

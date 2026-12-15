@@ -117,6 +117,13 @@ Full reference: `man denyd`.
   - `when`: for journald rules and rules with `ip`, field conditions that must
     all hold. A condition is a value, a list of values (any one of them), or
     `{ regex = '...' }`.
+  - `time`: when a file rule's line was logged, so that `denyd test` can apply
+    `within`. A rule with `regex` names it with a group `time`, and a rule with
+    `ip` with `time`, the dotted path of its field. A journald rule uses the
+    journal's own time. The daemon does not read it.
+  - `time_format`: how that time is written, in strptime directives, such as
+    `%d/%b/%Y:%H:%M:%S %z` for nginx; `%s` is Unix seconds and `%s%3N` Unix
+    milliseconds. Required when a rule names a time.
   - `hits` and `within`: this many matches from one address within this time
     lead to a ban. IPv6 addresses are counted and banned per /64.
   - `ban`: a ban length, or a list of lengths that repeat offenders step
@@ -126,15 +133,19 @@ Full reference: `man denyd`.
 ### Try a rule
 
 `denyd test` prints each line a rule matches after the address it blames, then
-the hits per address, marking those that reach the rule's `hits`. It ignores
-`within`. It exits 1 when no line matches.
+the hits per address, marking those whose lines reach the rule's `hits` within
+`within`, by the time each line was logged. A file rule that names no time
+counts every match however far apart, and when `hits` is above 1 the output
+ends by saying so. A
+replay ignores the allowlist, the lists and the bans in force. It exits 1 when
+no line matches, and when a matched line's time does not fit `time_format`.
 
     $ sudo denyd test nginx-auth-failures /usr/share/doc/denyd/examples/testdata/nginx.log
     203.0.113.9	203.0.113.9 - - [12/Dec/2026:09:14:01 +0000] "POST /login HTTP/1.1" 401 172 "-" "python-requests/2.31.0"
     ...
     203.0.113.9	203.0.113.9 - - [12/Dec/2026:09:14:13 +0000] "GET /admin HTTP/1.1" 403 146 "-" "python-requests/2.31.0"
 
-    203.0.113.9	11 hits	reaches threshold (10)
+    203.0.113.9	11 hits	reaches threshold (10 in 5m)
     198.51.100.20	2 hits
 
 For a journald rule, pipe the journal in as JSON:

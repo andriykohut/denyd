@@ -59,24 +59,29 @@ notify = true
 
 # client_ip is the visitor only when Caddy's trusted_proxies lists your CDN.
 # Set trusted_proxies_strict too (Caddy 2.8+), or visitors can choose it.
+# time and time_format say when a line was logged, so that `denyd test` can
+# apply within. The daemon does not read them: it counts a line as it arrives.
 [[rule]]
-name   = "caddy-auth-failures"
-source = "/var/log/caddy/access.log"
-ip     = "request.client_ip"
-when   = { status = [401, 403] }
-hits   = 10
-within = "5m"
-ban    = ["1h", "1d"]
+name        = "caddy-auth-failures"
+source      = "/var/log/caddy/access.log"
+ip          = "request.client_ip"
+when        = { status = [401, 403] }
+time        = "ts"
+time_format = "%s"
+hits        = 10
+within      = "5m"
+ban         = ["1h", "1d"]
 
 # Behind a proxy, the leading address is the visitor's only when nginx's realip
 # module restores it. The pattern assumes the combined log format.
 [[rule]]
-name   = "nginx-auth-failures"
-source = "/var/log/nginx/access.log"
-regex  = '^(?P<ip>\S+) \S+ \S+ \[[^\]]+\] "[^"]*" (?:401|403) '
-hits   = 10
-within = "5m"
-ban    = ["1h", "1d"]
+name        = "nginx-auth-failures"
+source      = "/var/log/nginx/access.log"
+regex       = '^(?P<ip>\S+) \S+ \S+ \[(?P<time>[^\]]+)\] "[^"]*" (?:401|403) '
+time_format = "%d/%b/%Y:%H:%M:%S %z"
+hits        = 10
+within      = "5m"
+ban         = ["1h", "1d"]
 
 # Requests for files that hold secrets at the top of a site: version control,
 # .env and credential files, shell history, editor and AI tool settings. No site
@@ -98,13 +103,15 @@ ban    = ["1d", "1w"]
 # or ran them recently: crawlers keep fetching old links. It takes two requests
 # in a day, so one stale link to /index.php does not ban.
 [[rule]]
-name   = "caddy-software-probes"
-source = "/var/log/caddy/access.log"
-ip     = "request.client_ip"
-when   = { "request.uri" = { regex = '(?i)^[^?]*(?:\.(?:php\d*|phtml|aspx?|jsp|cgi)(?:[/.~?]|$)|/(?:wp-admin|wp-login|wp-json|wp-config[^/?]*|wp-content/plugins|wp-content/debug\.log|wordpress|phpmyadmin|pma|myadmin|mysqladmin|vendor/phpunit|composer\.(?:json|lock)|roundcube|horde|(?:v-?)?webmail|cgi-bin|actuator|solr|manager/html|boaform|\+cscoe\+|dana-na)(?:[/?]|$))' } }
-hits   = 2
-within = "1d"
-ban    = ["1d", "1w"]
+name        = "caddy-software-probes"
+source      = "/var/log/caddy/access.log"
+ip          = "request.client_ip"
+when        = { "request.uri" = { regex = '(?i)^[^?]*(?:\.(?:php\d*|phtml|aspx?|jsp|cgi)(?:[/.~?]|$)|/(?:wp-admin|wp-login|wp-json|wp-config[^/?]*|wp-content/plugins|wp-content/debug\.log|wordpress|phpmyadmin|pma|myadmin|mysqladmin|vendor/phpunit|composer\.(?:json|lock)|roundcube|horde|(?:v-?)?webmail|cgi-bin|actuator|solr|manager/html|boaform|\+cscoe\+|dana-na)(?:[/?]|$))' } }
+time        = "ts"
+time_format = "%s"
+hits        = 2
+within      = "1d"
+ban         = ["1d", "1w"]
 
 # The same paths as caddy-secret-files, in nginx's combined log format.
 [[rule]]
@@ -117,9 +124,10 @@ ban    = ["1d", "1w"]
 
 # The same paths as caddy-software-probes, in nginx's combined log format.
 [[rule]]
-name   = "nginx-software-probes"
-source = "/var/log/nginx/access.log"
-regex  = '(?i)^(?P<ip>\S+) \S+ \S+ \[[^\]]+\] "[a-z]+ [^ ?"]*(?:\.(?:php\d*|phtml|aspx?|jsp|cgi)[/.~? "]|/(?:wp-admin|wp-login|wp-json|wp-config[^/? "]*|wp-content/plugins|wp-content/debug\.log|wordpress|phpmyadmin|pma|myadmin|mysqladmin|vendor/phpunit|composer\.(?:json|lock)|roundcube|horde|(?:v-?)?webmail|cgi-bin|actuator|solr|manager/html|boaform|\+cscoe\+|dana-na)[/? "])'
-hits   = 2
-within = "1d"
-ban    = ["1d", "1w"]
+name        = "nginx-software-probes"
+source      = "/var/log/nginx/access.log"
+regex       = '(?i)^(?P<ip>\S+) \S+ \S+ \[(?P<time>[^\]]+)\] "[a-z]+ [^ ?"]*(?:\.(?:php\d*|phtml|aspx?|jsp|cgi)[/.~? "]|/(?:wp-admin|wp-login|wp-json|wp-config[^/? "]*|wp-content/plugins|wp-content/debug\.log|wordpress|phpmyadmin|pma|myadmin|mysqladmin|vendor/phpunit|composer\.(?:json|lock)|roundcube|horde|(?:v-?)?webmail|cgi-bin|actuator|solr|manager/html|boaform|\+cscoe\+|dana-na)[/? "])'
+time_format = "%d/%b/%Y:%H:%M:%S %z"
+hits        = 2
+within      = "1d"
+ban         = ["1d", "1w"]

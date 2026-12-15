@@ -3,6 +3,7 @@ package match_test
 import (
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/andriykohut/denyd/internal/config"
 	"github.com/andriykohut/denyd/internal/match"
@@ -75,5 +76,60 @@ func TestMatch(t *testing.T) {
 				t.Errorf("Match(%s) = %q, want %q", c.line, got, c.want)
 			}
 		})
+	}
+}
+
+func parseRule(t *testing.T, lines string) config.Rule {
+	t.Helper()
+	cfg, err := config.Parse([]byte("[[rule]]\nname = \"r\"\nhits = 5\nwithin = \"10m\"\nban = \"1h\"\n" + lines))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg.Rules[0]
+}
+
+func TestTime(t *testing.T) {
+	ssh := parseRule(t, `source = "journald"`+"\n"+`regex = 'from (?P<ip>\S+)'`)
+	caddy := parseRule(t, `source = "/x.log"`+"\n"+`ip = "ip"`+"\n"+`time = "ts"`+"\n"+`time_format = "%s"`)
+	nginx := parseRule(t, `source = "/n.log"`+"\n"+`regex = '^(?P<ip>\S+) \S+ \S+ \[(?P<time>[^\]]+)\]'`+"\n"+`time_format = "%d/%b/%Y:%H:%M:%S %z"`)
+	untimed := parseRule(t, `source = "/n.log"`+"\n"+`regex = '^(?P<ip>\S+)'`)
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	half := time.Unix(1797066841, 5e8)
+
+	cases := []struct {
+		name string
+		rule config.Rule
+		line string
+		want time.Time // zero means an error
+	}{
+		{"journal entry", ssh, `{"MESSAGE":"from 203.0.113.9","__REALTIME_TIMESTAMP":"1797066841500000"}`, half},
+		{"journal entry without its time", ssh, `{"MESSAGE":"from 203.0.113.9"}`, time.Time{}},
+		{"json number", caddy, `{"ip":"203.0.113.9","ts":1797066841.5}`, half},
+		{"json string", caddy, `{"ip":"203.0.113.9","ts":"1797066841.5"}`, half},
+		{"json boolean", caddy, `{"ip":"203.0.113.9","ts":true}`, time.Time{}},
+		{"json field missing", caddy, `{"ip":"203.0.113.9"}`, time.Time{}},
+		{"text group", nginx, `203.0.113.9 - - [12/Dec/2026:09:14:01 +0000] "POST /login HTTP/1.1" 401 172 "-" "curl"`,
+			time.Date(2026, 12, 12, 9, 14, 1, 0, time.UTC)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m := match.New(c.rule)
+			if !m.Timed() {
+				t.Fatal("Timed() = false")
+			}
+			got, err := m.Time(match.Parse([]byte(c.line)), now)
+			if c.want.IsZero() {
+				if err == nil {
+					t.Errorf("Time = %v, want an error", got)
+				}
+				return
+			}
+			if err != nil || !got.Equal(c.want) {
+				t.Errorf("Time = %v, %v; want %v", got, err, c.want)
+			}
+		})
+	}
+	if match.New(untimed).Timed() {
+		t.Error("a rule with no time is Timed")
 	}
 }

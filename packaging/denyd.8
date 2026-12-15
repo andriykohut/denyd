@@ -268,23 +268,35 @@ tab and the line.
 A blank line follows, then one row per banned range, with the most hits
 first: the range, which is the address for IPv4 and the /64 prefix for IPv6,
 a tab, and the number of hits.
-A range whose hits reach the rule's
+A range is marked with a tab and
+.Dq reaches threshold (N in D)
+when N of its lines were logged within D, where N is the value of
 .Va hits
-is marked with a tab and
+and D of
+.Va within .
+A
+.Li journald
+rule reads the journal's own time, and a file rule the time named in it; see
+.Va time_format .
+A file rule that names no time counts every matching line however far apart:
+its mark is
 .Dq reaches threshold (N) ,
-where N is the value of
-.Va hits .
+and when N is above 1, a blank line and a last line say that
+.Va within
+was not applied.
+A replay ignores the allowlist, the lists, the server's own addresses and the
+bans in force, so a mark does not mean that the daemon would have banned the
+range.
 .Cm test
 ignores the rule's
-.Va source
-and
-.Va within ;
+.Va source ;
 it applies
 .Va unit ,
 .Va regex ,
-.Va ip
+.Va ip ,
+.Va when
 and
-.Va when .
+.Va within .
 .Pp
 A rule whose source is
 .Li journald
@@ -294,7 +306,9 @@ matches only JSON records, so its input must come from
 .Cm test
 exits 1 when
 .Ar rule
-does not exist, and when no line matches it.
+does not exist, when no line matches it, and when a matched line's time is
+missing or does not fit
+.Va time_format .
 .El
 .Ss Durations
 A duration, in the configuration and for
@@ -602,6 +616,10 @@ is required, and a
 .Li journald
 rule must use
 .Va regex .
+A file rule's regex may also have a named group
+.Li time ;
+see
+.Va time_format .
 .It Va ip Pq Em string
 For a log that has one JSON object per line: the dotted path of the field that
 holds the address, such as
@@ -621,6 +639,54 @@ these, any one of which the field may equal; or a table
 which a string field must match.
 For example,
 .Li { status = [401, 403] } .
+.It Va time Pq Em string
+Only for rules with
+.Va ip .
+The dotted path of the field that holds the time the line was logged, such as
+.Li ts .
+A number is read as written.
+.It Va time_format Pq Em string
+How the time a line was logged is written, so that
+.Cm test
+can apply
+.Va within .
+The daemon does not read it: it counts a line when the line arrives.
+It is required when a rule names a time, with
+.Va time
+or with a group
+.Li time
+in
+.Va regex ,
+and an error otherwise.
+A
+.Li journald
+rule uses the journal's own time and takes neither.
+.Pp
+The format is written in the directives of
+.Xr strptime 3 :
+.Li "%Y %y %m %d %e %j %b %B %a %A %H %I %M %S %p %z %T %F %%" .
+.Li %z
+reads
+.Li Z ,
+.Li +01:00 ,
+.Li +0100
+and
+.Li +01 .
+A fraction after the seconds is read without a directive.
+.Li %s
+is Unix seconds, with or without a fraction, and
+.Li %s%3N
+Unix milliseconds; each must be the whole format.
+A time with no zone is in the local zone, and a time with no year is in the
+current year, or the year before when that would put it in the future.
+Literal text must not contain digits or the words
+.Li Jan , Mon , MST , PM
+or
+.Li pm ,
+which would be read as parts of a time.
+For example,
+.Li \(dq%d/%b/%Y:%H:%M:%S %z\(dq
+reads the time in nginx's and Apache's access logs.
 .It Va hits Pq Em integer
 Required, at least 1.
 A ban follows when this many lines match one address within the time given by
@@ -838,7 +904,8 @@ that cannot be reached, a refused ban, or
 .Cm unban
 of an address that is not banned.
 .Cm test
-also exits 1 when the rule does not exist or no line matches it.
+also exits 1 when the rule does not exist, no line matches it, or a matched
+line's time cannot be read.
 .It 2
 A usage error: an unknown command, a missing or extra argument, an unknown
 flag or an invalid
