@@ -294,7 +294,8 @@ it applies
 .Va unit ,
 .Va regex ,
 .Va ip ,
-.Va when
+.Va when ,
+.Va unless
 and
 .Va within .
 .Pp
@@ -639,6 +640,17 @@ these, any one of which the field may equal; or a table
 which a string field must match.
 For example,
 .Li { status = [401, 403] } .
+.It Va unless Pq Em array of tables
+For the same rules as
+.Va when .
+Tables of conditions written as in
+.Va when ;
+a line does not count when every condition of any one table holds.
+A condition on a field the line lacks does not hold.
+For example,
+.Li [{ \(dqrequest.uri\(dq = { regex = '^/proxy/' } }]
+leaves out the requests that a dashboard keeps making after its login
+expires.
 .It Va time Pq Em string
 Only for rules with
 .Va ip .

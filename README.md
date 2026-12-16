@@ -117,6 +117,18 @@ Full reference: `man denyd`.
   - `when`: for journald rules and rules with `ip`, field conditions that must
     all hold. A condition is a value, a list of values (any one of them), or
     `{ regex = '...' }`.
+  - `unless`: for the same rules, a list of tables of conditions written as in
+    `when`. A line does not count when every condition of any one table holds;
+    a condition on a field the line lacks does not hold. It keeps an app that
+    polls after its login expires from getting its users banned:
+
+    ```toml
+    when   = { status = [401, 403] }
+    unless = [
+      { "request.host" = "dash.example.com", "request.uri" = { regex = '^/proxy/' } },
+      { "request.host" = "wiki.example.com", "request.uri" = { regex = '^/api/' } },
+    ]
+    ```
   - `time`: when a file rule's line was logged, so that `denyd test` can apply
     `within`. A rule with `regex` names it with a group `time`, and a rule with
     `ip` with `time`, the dotted path of its field. A journald rule uses the

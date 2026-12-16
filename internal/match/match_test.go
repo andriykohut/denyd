@@ -79,6 +79,51 @@ func TestMatch(t *testing.T) {
 	}
 }
 
+func TestMatchUnless(t *testing.T) {
+	caddy := parseRule(t, `source = "/x.log"
+ip = "request.client_ip"
+when = { status = 401 }
+unless = [
+  { "request.host" = "perses.example.com", "request.uri" = { regex = '^/proxy/' } },
+  { "request.host" = "wiki.example.com", "request.uri" = { regex = '^/api/' } },
+]`)
+	subTables := parseRule(t, `source = "/x.log"
+ip = "request.client_ip"
+[[rule.unless]]
+"request.uri" = { regex = '^/proxy/' }`)
+	ssh := parseRule(t, `source = "journald"
+regex = 'from (?P<ip>\S+)'
+unless = [{ _HOSTNAME = "lab" }]`)
+
+	cases := []struct {
+		name string
+		rule config.Rule
+		line string
+		want string // "" means the line does not count
+	}{
+		{"first entry excludes", caddy, `{"status":401,"request":{"host":"perses.example.com","uri":"/proxy/q","client_ip":"192.0.2.1"}}`, ""},
+		{"second entry excludes", caddy, `{"status":401,"request":{"host":"wiki.example.com","uri":"/api/x","client_ip":"192.0.2.1"}}`, ""},
+		{"other path on an excluded host counts", caddy, `{"status":401,"request":{"host":"perses.example.com","uri":"/api/login","client_ip":"192.0.2.1"}}`, "192.0.2.1"},
+		{"host of one entry and path of the other counts", caddy, `{"status":401,"request":{"host":"wiki.example.com","uri":"/proxy/q","client_ip":"192.0.2.1"}}`, "192.0.2.1"},
+		{"missing field counts", caddy, `{"status":401,"request":{"uri":"/proxy/q","client_ip":"192.0.2.1"}}`, "192.0.2.1"},
+		{"sub-table syntax excludes", subTables, `{"request":{"uri":"/proxy/q","client_ip":"192.0.2.1"}}`, ""},
+		{"journald entry excluded", ssh, `{"_HOSTNAME":"lab","MESSAGE":"from 203.0.113.9"}`, ""},
+		{"journald entry counts", ssh, `{"_HOSTNAME":"web","MESSAGE":"from 203.0.113.9"}`, "203.0.113.9"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ip, ok := match.New(c.rule).Match(match.Parse([]byte(c.line)))
+			got := ""
+			if ok {
+				got = ip.String()
+			}
+			if got != c.want {
+				t.Errorf("Match(%s) = %q, want %q", c.line, got, c.want)
+			}
+		})
+	}
+}
+
 func parseRule(t *testing.T, lines string) config.Rule {
 	t.Helper()
 	cfg, err := config.Parse([]byte("[[rule]]\nname = \"r\"\nhits = 5\nwithin = \"10m\"\nban = \"1h\"\n" + lines))

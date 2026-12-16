@@ -122,7 +122,7 @@ func (m *Matcher) fromJournal(l Line) (string, bool) {
 	if m.rule.Unit != "" && l.Fields["_SYSTEMD_UNIT"] != m.rule.Unit {
 		return "", false
 	}
-	if !m.whenHolds(l.Fields) {
+	if !m.counts(l.Fields) {
 		return "", false
 	}
 	message, ok := l.Fields["MESSAGE"].(string)
@@ -133,7 +133,7 @@ func (m *Matcher) fromJournal(l Line) (string, bool) {
 }
 
 func (m *Matcher) fromField(l Line) (string, bool) {
-	if !m.whenHolds(l.Fields) {
+	if !m.counts(l.Fields) {
 		return "", false
 	}
 	text, ok := lookup(l.Fields, m.rule.IP).(string)
@@ -148,8 +148,15 @@ func (m *Matcher) fromRegex(text string) (string, bool) {
 	return groups[m.ipGroup], true
 }
 
-func (m *Matcher) whenHolds(fields map[string]any) bool {
-	for path, condition := range m.rule.When {
+func (m *Matcher) counts(fields map[string]any) bool {
+	if !allHold(fields, m.rule.When) {
+		return false
+	}
+	return !slices.ContainsFunc(m.rule.Unless, func(c config.Conditions) bool { return allHold(fields, c) })
+}
+
+func allHold(fields map[string]any, conditions config.Conditions) bool {
+	for path, condition := range conditions {
 		if !satisfies(lookup(fields, path), condition) {
 			return false
 		}
