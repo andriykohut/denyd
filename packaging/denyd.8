@@ -827,6 +827,70 @@ for the country file and the URL for every other list.
 The number of address ranges loaded from a list, labelled
 .Li list .
 .El
+.Sh LOGGING
+.Nm
+logs to standard error, which the packaged unit sends to the journal.
+Each line is a list of
+.Ar key Ns = Ns Ar value
+pairs:
+.Li time ,
+.Li level
+and
+.Li msg ,
+then the keys of the event.
+When standard error goes to the journal, which stamps each line itself,
+.Li time
+is left out.
+A value that holds a space or is empty is quoted, as in
+.Li country=\&"" .
+.Pp
+Each ban and unban is logged at level
+.Li INFO
+with
+.Li msg
+set to
+.Li ban
+or
+.Li unban ,
+or in dry-run to
+.Li would-ban
+or
+.Li would-unban .
+These lines and their keys stay the same from one release to the next, so that
+scripts can act on bans; the wording of other lines may change.
+A ban that expires is not logged.
+The keys are:
+.Bl -tag -width Ds
+.It Va ip
+The address for IPv4, the /64 prefix for IPv6.
+.It Va country
+On a ban, the country code, or an empty string when the address is not in the
+country file.
+.It Va rule
+The rule's name, or
+.Li manual .
+.It Va step
+On a ban by a rule, the ban's step, counted from 1.
+.It Va duration
+On a ban, how long it lasts, in the largest of the units
+.Li w ,
+.Li d ,
+.Li h ,
+.Li m
+and
+.Li s
+that gives a whole number, as in
+.Li 36h ;
+or
+.Li permanent
+for a manual ban with no end.
+.El
+.Pp
+A ban by a rule, as the journal shows it:
+.Bd -literal -offset indent
+# journalctl -u denyd -o cat
+level=INFO msg=ban ip=203.0.113.9 country=CN rule=ssh step=1 duration=1d
+.Ed
 .Sh FILES
 .Bl -tag -width Ds
 .It Pa /etc/denyd/denyd.toml
