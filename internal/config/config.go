@@ -73,25 +73,28 @@ type Config struct {
 // address either with Regex, which needs a named group "ip", or, for JSON log
 // lines, with IP, the dotted path of the field that holds it. Unit selects a
 // journald unit. When narrows which JSON lines count; it applies to journald
-// rules and rules with IP.
+// rules and rules with IP. Unless names lines that do not count: a line is left
+// out when every condition of any one of its entries holds. It applies to the
+// same rules as When.
 //
 // A file rule may say when a line was logged, so that `denyd test` can apply
 // Within: a group "time" in Regex, or for a rule with IP the dotted path Time,
 // written as TimeFormat. A journald rule uses the journal's own time. The
 // daemon does not read them; it counts a line when it arrives.
 type Rule struct {
-	Name       string     `toml:"name"`
-	Source     string     `toml:"source"`
-	Unit       string     `toml:"unit"`
-	Regex      string     `toml:"regex"`
-	IP         string     `toml:"ip"`
-	When       Conditions `toml:"when"`
-	Time       string     `toml:"time"`
-	TimeFormat TimeFormat `toml:"time_format"`
-	Hits       int        `toml:"hits"`
-	Within     Duration   `toml:"within"`
-	Ban        Ladder     `toml:"ban"`
-	Notify     bool       `toml:"notify"`
+	Name       string       `toml:"name"`
+	Source     string       `toml:"source"`
+	Unit       string       `toml:"unit"`
+	Regex      string       `toml:"regex"`
+	IP         string       `toml:"ip"`
+	When       Conditions   `toml:"when"`
+	Unless     []Conditions `toml:"unless"`
+	Time       string       `toml:"time"`
+	TimeFormat TimeFormat   `toml:"time_format"`
+	Hits       int          `toml:"hits"`
+	Within     Duration     `toml:"within"`
+	Ban        Ladder       `toml:"ban"`
+	Notify     bool         `toml:"notify"`
 }
 
 // List is a URL of address ranges, downloaded every Every (at least 1h).
@@ -350,6 +353,14 @@ func (r Rule) validate() error {
 	}
 	if len(r.When) > 0 && !journald && r.Regex != "" {
 		return errors.New("when is only for journald rules and rules with ip")
+	}
+	if len(r.Unless) > 0 && !journald && r.Regex != "" {
+		return errors.New("unless is only for journald rules and rules with ip")
+	}
+	for _, conditions := range r.Unless {
+		if len(conditions) == 0 {
+			return errors.New("unless: an entry with no conditions would leave out every line")
+		}
 	}
 	if r.Regex != "" {
 		if err := validateRegex(r.Regex); err != nil {
