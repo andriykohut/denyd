@@ -648,7 +648,7 @@ Tables of conditions written as in
 a line does not count when every condition of any one table holds.
 A condition on a field the line lacks does not hold.
 For example,
-.Li [{ \(dqrequest.uri\(dq = { regex = '^/proxy/' } }]
+.Li [{ \(dqrequest.host\(dq = \(dqdash.example.com\(dq, \(dqrequest.uri\(dq = { regex = '^/proxy/' } }]
 leaves out the requests that a dashboard keeps making after its login
 expires.
 .It Va time Pq Em string
